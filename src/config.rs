@@ -1,0 +1,239 @@
+// =====================================================================================================================
+// Copyright (c) 2026 Ilya <kosar.corp@gmail.com>
+// SPDX-License-Identifier: AGPL-3.0-only
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU Affero General Public License as published by
+// the Free Software Foundation, version 3.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU Affero General Public License for more details.
+//
+// You should have received a copy of the GNU Affero General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// =====================================================================================================================
+
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::scenario::Transport;
+
+fn default_max_tokens() -> u32 {
+    65_536
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct MathTask {
+    pub id: String,
+    pub problem: String,
+    pub answer_sha256: String,
+    #[serde(default)]
+    pub heavy: bool,
+    #[serde(default = "default_max_tokens")]
+    pub max_output_tokens: u32,
+}
+
+#[derive(Clone)]
+pub struct Config {
+    pub base_url: String,
+    pub api_key: String,
+    pub site_url: Option<String>,
+    pub provider_default: bool,
+    pub math_shard_size: usize,
+    pub heavy_cohort: Vec<String>,
+    pub tasks: Vec<MathTask>,
+    pub lmfp_data_dir: Option<PathBuf>,
+    pub request_timeout: Duration,
+    pub lmfp_timeout: Duration,
+    pub lmfp_parallel: usize,
+    pub transport: Transport,
+}
+
+impl Config {
+    pub fn from_env() -> Result<Self> {
+        let base_url = env::var("UPSTREAM_BASE_URL")
+            .context("UPSTREAM_BASE_URL is required")?
+            .trim_end_matches('/')
+            .to_string();
+        let api_key = env::var("UPSTREAM_API_KEY").context("UPSTREAM_API_KEY is required")?;
+        if base_url.is_empty() || api_key.is_empty() {
+            bail!("UPSTREAM_BASE_URL and UPSTREAM_API_KEY must be non-empty");
+        }
+
+        let site_url = env::var("PUBLIC_SITE_URL")
+            .or_else(|_| env::var("SITE_URL"))
+            .ok()
+            .map(|s| s.trim_end_matches('/').to_string())
+            .filter(|s| !s.is_empty());
+        let provider_default = env::var("PROVIDER_DEFAULT")
+            .map(|value| {
+                !matches!(
+                    value.trim().to_ascii_lowercase().as_str(),
+                    "0" | "false" | "no" | "off"
+                )
+            })
+            .unwrap_or(true);
+        let tasks_path =
+            env::var("MATH_TASKS_PATH").unwrap_or_else(|_| "tasks/reference_math.json".to_string());
+        let tasks = load_tasks(Path::new(&tasks_path))?;
+        let cohort_path =
+            env::var("HEAVY_COHORT_PATH").unwrap_or_else(|_| "config/heavy_cohort.txt".to_string());
+        let heavy_cohort = load_lines(Path::new(&cohort_path));
+        let lmfp_data_dir = env::var("LMFPD_DATA_DIR")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+
+        let math_shard_size = env_usize("VERIFIER_MATH_SHARD", 12).max(1);
+        let request_timeout = Duration::from_secs(env_u64("VERIFIER_REQUEST_TIMEOUT_SECS", 180));
+        let lmfp_timeout = Duration::from_secs(env_u64("VERIFIER_LMFPD_TIMEOUT_SECS", 120));
+        let lmfp_parallel = env_usize("VERIFIER_LMFPD_PARALLEL", 1).clamp(1, 3);
+        let transport = match env::var("VERIFIER_UPSTREAM_TRANSPORT")
+            .unwrap_or_else(|_| "auto".to_string())
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "responses" => Transport::Responses,
+            "chat_completions" | "chat" => Transport::ChatCompletions,
+            "auto" | "" => Transport::Responses,
+            other => bail!("unsupported VERIFIER_UPSTREAM_TRANSPORT: {other}"),
+        };
+
+        Ok(Self {
+            base_url,
+            api_key,
+            site_url,
+            provider_default,
+            math_shard_size,
+            heavy_cohort,
+            tasks,
+            lmfp_data_dir,
+            request_timeout,
+            lmfp_timeout,
+            lmfp_parallel,
+            transport,
+        })
+    }
+
+    pub fn task(&self, id: &str) -> Option<&MathTask> {
+        self.tasks.iter().find(|t| t.id == id)
+    }
+
+    pub fn normal_tasks(&self) -> Vec<&MathTask> {
+        self.tasks.iter().filter(|t| !t.heavy).collect()
+    }
+
+    pub fn heavy_tasks(&self) -> Vec<&MathTask> {
+        self.tasks.iter().filter(|t| t.heavy).collect()
+    }
+
+    pub fn heavy_enabled_for(&self, model: &str) -> bool {
+        self.heavy_cohort.iter().any(|entry| {
+            entry == "*"
+                || entry == model
+                || entry
+                    .strip_suffix('*')
+                    .is_some_and(|p| model.starts_with(p))
+        })
+    }
+}
+
+/// Stable public identifier for a provider endpoint.
+///
+/// The raw endpoint URL is never published. The identifier is the first 16
+/// hexadecimal characters of SHA-256 over the base URL with trailing slashes
+/// removed, so the same endpoint always maps to the same page.
+pub fn provider_id(base_url: &str) -> String {
+    let normalized = base_url.trim_end_matches('/');
+    let digest = Sha256::digest(normalized.as_bytes());
+    hex::encode(&digest[..8])
+}
+
+fn env_usize(name: &str, default: usize) -> usize {
+    env::var(name)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(default)
+}
+
+fn env_u64(name: &str, default: u64) -> u64 {
+    env::var(name)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(default)
+}
+
+pub fn load_tasks(path: &Path) -> Result<Vec<MathTask>> {
+    let raw = fs::read_to_string(path)
+        .with_context(|| format!("cannot read math task file {}", path.display()))?;
+    let value: serde_json::Value = serde_json::from_str(&raw)
+        .with_context(|| format!("invalid math task JSON in {}", path.display()))?;
+    // The canonical file is an object with attribution metadata and a `tasks`
+    // array. The legacy bare-array form is accepted for local task files.
+    let task_value = if value.is_array() {
+        value
+    } else {
+        value
+            .get("tasks")
+            .cloned()
+            .with_context(|| format!("missing tasks array in {}", path.display()))?
+    };
+    let tasks: Vec<MathTask> = serde_json::from_value(task_value)
+        .with_context(|| format!("invalid math task list in {}", path.display()))?;
+    for task in &tasks {
+        if task.id.trim().is_empty() {
+            bail!("math task has an empty id");
+        }
+        if task.problem.trim().is_empty() {
+            bail!("math task {} has an empty problem", task.id);
+        }
+        if task.answer_sha256.len() != 64
+            || !task
+                .answer_sha256
+                .chars()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+        {
+            bail!(
+                "math task {} needs a lowercase 64-hex answer_sha256",
+                task.id
+            );
+        }
+    }
+    Ok(tasks)
+}
+
+fn load_lines(path: &Path) -> Vec<String> {
+    fs::read_to_string(path)
+        .unwrap_or_default()
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(ToOwned::to_owned)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn provider_id_is_stable_and_ignores_trailing_slash() {
+        assert_eq!(
+            provider_id("https://api.example.invalid/v1"),
+            "6c33498c3f396a36"
+        );
+        assert_eq!(
+            provider_id("https://api.example.invalid/v1/"),
+            "6c33498c3f396a36"
+        );
+        assert_eq!(provider_id("https://api.example.invalid/v1").len(), 16);
+    }
+}

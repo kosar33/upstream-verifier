@@ -1,0 +1,36 @@
+{
+  "$comment": "Copyright (c) 2026 Ilya <kosar.corp@gmail.com>. SPDX-License-Identifier: CC-BY-NC-SA-4.0 for this task collection; the AGPL-3.0-only code license and the commercial license do NOT cover these problem statements. Source: MathArena/aime_2026; see tasks/NOTICE.md.",
+  "license": "CC-BY-NC-SA-4.0",
+  "source": "https://huggingface.co/datasets/MathArena/aime_2026",
+  "attribution": "Balunovic, Dekoninck, Petrov, Jovanovic, Vechev. MathArena: Evaluating LLMs on Uncontaminated Math Competitions. MathArena/aime_2026, CC BY-NC-SA 4.0.",
+  "tasks": [
+    {
+      "id": "math-2026-i-13",
+      "problem": "For each positive integer $r$ less than $502,$ define\n\\[\nS_r=\\sum_{m\\ge 0}\\dbinom{10000}{502m+r},\n\\]\nwhere $\\binom{10000}{n}$ is defined to be $0$ when $n>10000.$ That is, $S_r$ is the sum of all binomial coefficients of the form $\\binom{10000}{k}$ for which $0\\le k\\le 10000$ and $k-r$ is a multiple of $502.$ Find the number of integers in the list $S_0,S_1,\\dots,S_{501}$ that are multiples of the prime number $503.$",
+      "answer_sha256": "0b918943df0962bc7a1824c0555a389347b4febdc7cf9d1254406d80ce44e3f9",
+      "heavy": false,
+      "max_output_tokens": 65536
+    },
+    {
+      "id": "math-2026-i-14",
+      "problem": "In an equiangular pentagon, the sum of the squares of the side lengths equals $308,$ and the sum of the squares of the diagonal lengths equals $800.$ The square of the perimeter of the pentagon can be expressed as $m \\sqrt n,$ where $m$ and $n$ are positive integers and $n$ is not divisible by the square of any prime. Find $m + n.$",
+      "answer_sha256": "1c8dcc518b9942ef52885666bfb82260c287afbbeebb71e741b1262099424f11",
+      "heavy": false,
+      "max_output_tokens": 65536
+    },
+    {
+      "id": "math-2026-ii-14",
+      "problem": "For integers $a$ and $b,$ let $a \\circ b = a - b$ if $a$ is odd and $b$ is even, and $a+b$ otherwise. Find the number of sequences $a_1, a_2, a_3, \\ldots, a_n$ of positive integers such that\n\\[\na_1 + a_2 + a_3 + \\cdots + a_n = 12 \\quad \\text{and} \\quad a_1 \\circ a_2 \\circ a_3 \\circ \\cdots \\circ a_n = 0\n\\]\nwhere the operations are performed from left to right; that is, $a_1 \\circ a_2 \\circ a_3$ means $(a_1 \\circ a_2) \\circ a_3.$",
+      "answer_sha256": "c75de23d89df36ba921287616ee8edb4c986e328a78e033e57c1e5e2b59c838e",
+      "heavy": false,
+      "max_output_tokens": 65536
+    },
+    {
+      "id": "math-2026-i-15",
+      "problem": "Let $a, b,$ and $n$ be positive integers with both $a$ and $b$ greater than or equal to $2$ and less than or equal to $2n$. Define an $a \\times b$ cell loop in a $2n \\times 2n$ grid of cells to be the $2a + 2b - 4$ cells that surround an $(a - 2) \\times (b - 2)$ (possibly empty) rectangle of cells in the grid. For example, the following diagram shows a way to partition a $6 \\times 6$ grid of cells into $4$ cell loops.\n\n| P   P P   P | Y   Y |\n| P | R R | P | Y | Y |\n| P | R R | P | Y | Y |\n| P   P P   P | Y | Y |\n| G   G G   G | Y | Y |\n| G   G G   G | Y   Y |\n\nFind the number of ways to partition a $10 \\times 10$ grid of cells into $5$ cell loops so that every cell of the grid belongs to exactly one cell loop.",
+      "answer_sha256": "bbb965ab0c80d6538cf2184babad2a564a010376712012bd07b0af92dcd3097d",
+      "heavy": true,
+      "max_output_tokens": 65536
+    }
+  ]
+}

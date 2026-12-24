@@ -1,0 +1,130 @@
+# =====================================================================================================================
+# Copyright (c) 2026 Ilya <kosar.corp@gmail.com>
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published by
+# the Free Software Foundation, version 3.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+# =====================================================================================================================
+
+name: deep-verification
+
+on:
+  schedule:
+    - cron: "5 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    # Deep now covers every currently working model in one run, not a shard.
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        provider: [1, 2, 3]
+    concurrency:
+      group: deep-test-${{ matrix.provider }}
+      cancel-in-progress: false
+    env:
+      UPSTREAM_BASE_URL: ${{ matrix.provider == 1 && secrets.UPSTREAM_BASE_URL || matrix.provider == 2 && secrets.PROVIDER_2_BASE_URL || secrets.PROVIDER_3_BASE_URL }}
+      UPSTREAM_API_KEY: ${{ matrix.provider == 1 && secrets.UPSTREAM_API_KEY || matrix.provider == 2 && secrets.PROVIDER_2_API_KEY || secrets.PROVIDER_3_API_KEY }}
+      PROVIDER_DEFAULT: ${{ matrix.provider == 1 && 'true' || 'false' }}
+      PUBLIC_SITE_URL: ${{ vars.PUBLIC_SITE_URL }}
+      VERIFIER_REQUEST_TIMEOUT_SECS: "180"
+      VERIFIER_LMFPD_TIMEOUT_SECS: "120"
+      VERIFIER_LMFPD_PARALLEL: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Compute cache date
+        id: date
+        run: |
+          echo "day=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/lmfpd
+          key: lmfpd-data-${{ steps.date.outputs.day }}
+          restore-keys: lmfpd-data-
+      - name: Unit tests
+        run: cargo test --release --locked
+      - name: Build verifier
+        run: cargo build --release --locked
+      - name: Run deep lane
+        run: ./target/release/upstream-verifier deep --out-dir partial
+      - name: Upload partial
+        uses: actions/upload-artifact@v4
+        with:
+          name: partial-deep-${{ matrix.provider }}
+          path: partial/partial.json
+          retention-days: 1
+          if-no-files-found: error
+      - name: Upload verifier binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: verifier-bin-${{ matrix.provider }}
+          path: target/release/upstream-verifier
+          retention-days: 1
+          if-no-files-found: error
+
+  publish:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: pages-publish
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: partial-deep-*
+          path: partials
+      - uses: actions/download-artifact@v4
+        with:
+          name: verifier-bin-1
+          path: bin
+      - name: Merge into published site data
+        env:
+          PUBLIC_SITE_URL: ${{ vars.PUBLIC_SITE_URL }}
+        run: |
+          test -n "$PUBLIC_SITE_URL" || { echo "PUBLIC_SITE_URL repository variable is required" >&2; exit 1; }
+          chmod +x bin/upstream-verifier
+          for partial in partials/partial-deep-*; do
+            test -d "$partial" || continue
+            ./bin/upstream-verifier merge --partial-dir "$partial" --out-dir site --site-url "$PUBLIC_SITE_URL"
+          done
+          mkdir -p site
+          cp -r site-static/. site/
+      - name: Refresh Artificial Analysis ratings
+        run: |
+          if python3 scripts/fetch_aa_ratings.py > /tmp/aa_ratings.json; then
+            cp /tmp/aa_ratings.json site/v1/aa_ratings.json
+          else
+            echo "Artificial Analysis refresh failed; using committed snapshot" >&2
+          fi
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

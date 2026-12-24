@@ -1,0 +1,339 @@
+{
+  "$comment": "Copyright (c) 2026 Ilya <kosar.corp@gmail.com>; SPDX-License-Identifier: AGPL-3.0-only. Original schema; see LICENSE.",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "upstream-verifier public data (v1)",
+  "description": "Machine-readable verification evidence. All timestamps are UTC. Unknown fields are reserved for forward-compatible additions.",
+  "x-files": {
+    "v1/status.json": "#/$defs/status",
+    "v1/models.json": "#/$defs/models",
+    "v1/deep.json": "#/$defs/deep",
+    "v1/providers.json": "#/$defs/providers",
+    "v1/aa_ratings.json": "#/$defs/aa_ratings",
+    "v1/history/index.json": "#/$defs/history_index",
+    "v1/history/YYYY-MM.jsonl": "one #/$defs/history_event per line"
+  },
+  "$defs": {
+    "error_kind": {
+      "type": "string",
+      "enum": [
+        "auth",
+        "forbidden",
+        "not_found",
+        "unsupported",
+        "rate_limited",
+        "global_rate_limited",
+        "maintenance",
+        "no_channel",
+        "server_error",
+        "bad_response",
+        "timeout",
+        "network",
+        "invalid_request",
+        "unknown"
+      ]
+    },
+    "api_status": {
+      "type": "string",
+      "enum": ["ok", "degraded", "unavailable", "auth_failed", "rate_limited", "maintenance"]
+    },
+    "model_status": {
+      "type": "string",
+      "enum": ["ok", "degraded", "unavailable", "unknown", "removed"]
+    },
+    "api_state": {
+      "type": "object",
+      "required": ["status", "checked_at"],
+      "properties": {
+        "status": { "$ref": "#/$defs/api_status" },
+        "checked_at": { "type": "string" },
+        "http": { "type": ["integer", "null"] },
+        "latency_ms": { "type": ["integer", "null"] },
+        "models_count": { "type": ["integer", "null"] },
+        "error_kind": { "oneOf": [{ "$ref": "#/$defs/error_kind" }, { "type": "null" }] },
+        "consecutive_failures": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "required": ["total", "active", "ok", "degraded", "unavailable", "unknown", "removed", "new"],
+      "properties": {
+        "total": { "type": "integer", "minimum": 0 },
+        "active": { "type": "integer", "minimum": 0 },
+        "ok": { "type": "integer", "minimum": 0 },
+        "degraded": { "type": "integer", "minimum": 0 },
+        "unavailable": { "type": "integer", "minimum": 0 },
+        "unknown": { "type": "integer", "minimum": 0 },
+        "removed": { "type": "integer", "minimum": 0 },
+        "new": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "availability": {
+      "type": "object",
+      "required": ["listed_models", "checked_models", "coverage", "complete", "started_at", "finished_at", "stop_reason"],
+      "properties": {
+        "listed_models": { "type": ["integer", "null"], "minimum": 0 },
+        "checked_models": { "type": "integer", "minimum": 0 },
+        "coverage": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+        "complete": { "type": "boolean" },
+        "started_at": { "type": "string" },
+        "finished_at": { "type": "string" },
+        "stop_reason": { "type": ["string", "null"] }
+      }
+    },
+    "run_stamp": {
+      "type": "object",
+      "properties": {
+        "at": { "type": ["string", "null"] },
+        "duration_ms": { "type": ["integer", "null"] },
+        "tested": { "type": ["integer", "null"] }
+      }
+    },
+    "runs": {
+      "type": "object",
+      "required": ["fast", "deep", "math", "heavy"],
+      "properties": {
+        "fast": { "$ref": "#/$defs/run_stamp" },
+        "deep": { "$ref": "#/$defs/run_stamp" },
+        "math": { "$ref": "#/$defs/run_stamp" },
+        "heavy": { "$ref": "#/$defs/run_stamp" }
+      }
+    },
+    "status": {
+      "type": "object",
+      "required": ["schema_version", "updated_at", "api", "summary"],
+      "properties": {
+        "schema_version": { "const": 1 },
+        "updated_at": { "type": "string" },
+        "api": { "$ref": "#/$defs/api_state" },
+        "summary": { "$ref": "#/$defs/summary" },
+        "provider_id": { "type": ["string", "null"] },
+        "availability": { "$ref": "#/$defs/availability" },
+        "new_models": { "type": "array", "items": { "type": "string" } },
+        "runs": { "$ref": "#/$defs/runs" }
+      }
+    },
+    "provider_entry": {
+      "type": "object",
+      "required": ["id", "path", "updated_at", "api_status", "summary", "availability", "default"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[0-9a-f]{16}$" },
+        "path": { "type": "string" },
+        "updated_at": { "type": "string" },
+        "api_status": { "$ref": "#/$defs/api_status" },
+        "summary": { "$ref": "#/$defs/summary" },
+        "availability": { "$ref": "#/$defs/availability" },
+        "default": { "type": "boolean" }
+      }
+    },
+    "providers": {
+      "type": "object",
+      "required": ["schema_version", "updated_at", "providers"],
+      "properties": {
+        "schema_version": { "const": 1 },
+        "updated_at": { "type": "string" },
+        "providers": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/provider_entry" }
+        }
+      }
+    },
+    "probe_ref": {
+      "type": "object",
+      "required": ["at", "ok"],
+      "properties": {
+        "at": { "type": "string" },
+        "ok": { "type": "boolean" },
+        "correct": { "type": ["boolean", "null"] },
+        "http": { "type": ["integer", "null"] },
+        "ms": { "type": ["integer", "null"] },
+        "kind": { "oneOf": [{ "$ref": "#/$defs/error_kind" }, { "type": "null" }] },
+        "transport": { "type": ["string", "null"] },
+        "problem": { "type": ["string", "null"] },
+        "expected": { "type": ["string", "null"] },
+        "answer": { "type": ["string", "null"] }
+      }
+    },
+    "image_ref": {
+      "type": "object",
+      "required": ["at", "accepted"],
+      "properties": {
+        "at": { "type": "string" },
+        "accepted": { "type": "boolean" },
+        "http": { "type": ["integer", "null"] },
+        "ms": { "type": ["integer", "null"] },
+        "kind": { "oneOf": [{ "$ref": "#/$defs/error_kind" }, { "type": "null" }] },
+        "transport": { "type": ["string", "null"] }
+      }
+    },
+    "lmfpd_ref": {
+      "type": "object",
+      "required": ["at", "samples", "scored_samples", "ms", "inconclusive"],
+      "properties": {
+        "at": { "type": "string" },
+        "decision": { "type": ["string", "null"] },
+        "prediction": { "type": ["string", "null"] },
+        "probability": { "type": ["number", "null"] },
+        "samples": { "type": "integer", "minimum": 0 },
+        "scored_samples": { "type": "integer", "minimum": 0 },
+        "ms": { "type": "integer", "minimum": 0 },
+        "inconclusive": { "type": "boolean" },
+        "kind": { "oneOf": [{ "$ref": "#/$defs/error_kind" }, { "type": "null" }] }
+      }
+    },
+    "math_ref": {
+      "type": "object",
+      "required": ["at", "task", "correct", "answered", "ms"],
+      "properties": {
+        "at": { "type": "string" },
+        "task": { "type": "string" },
+        "correct": { "type": "boolean" },
+        "answered": { "type": "boolean" },
+        "ms": { "type": "integer", "minimum": 0 },
+        "kind": { "oneOf": [{ "$ref": "#/$defs/error_kind" }, { "type": "null" }] }
+      }
+    },
+    "model_state": {
+      "type": "object",
+      "required": ["status"],
+      "properties": {
+        "status": { "$ref": "#/$defs/model_status" },
+        "first_seen": { "type": ["string", "null"] },
+        "last_seen": { "type": ["string", "null"] },
+        "removed_at": { "type": ["string", "null"] },
+        "new": { "type": "boolean" },
+        "consecutive_failures": { "type": "integer", "minimum": 0 },
+        "last_availability": { "oneOf": [{ "$ref": "#/$defs/probe_ref" }, { "type": "null" }] },
+        "last_math": { "oneOf": [{ "$ref": "#/$defs/probe_ref" }, { "type": "null" }] },
+        "last_image": { "oneOf": [{ "$ref": "#/$defs/image_ref" }, { "type": "null" }] },
+        "last_lmfpd": { "oneOf": [{ "$ref": "#/$defs/lmfpd_ref" }, { "type": "null" }] },
+        "reference_math": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/math_ref" }
+        }
+      }
+    },
+    "models": {
+      "type": "object",
+      "required": ["schema_version", "updated_at", "models"],
+      "properties": {
+        "schema_version": { "const": 1 },
+        "updated_at": { "type": "string" },
+        "models": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/model_state" }
+        }
+      }
+    },
+    "lmfpd_result": {
+      "type": "object",
+      "required": ["model", "at", "samples", "scored_samples", "ms", "inconclusive"],
+      "properties": {
+        "model": { "type": "string" },
+        "at": { "type": "string" },
+        "decision": { "type": ["string", "null"] },
+        "prediction": { "type": ["string", "null"] },
+        "probability": { "type": ["number", "null"] },
+        "samples": { "type": "integer", "minimum": 0 },
+        "scored_samples": { "type": "integer", "minimum": 0 },
+        "ms": { "type": "integer", "minimum": 0 },
+        "inconclusive": { "type": "boolean" },
+        "error_kind": { "oneOf": [{ "$ref": "#/$defs/error_kind" }, { "type": "null" }] }
+      }
+    },
+    "image_result": {
+      "type": "object",
+      "required": ["model", "at", "accepted", "ms"],
+      "properties": {
+        "model": { "type": "string" },
+        "at": { "type": "string" },
+        "accepted": { "type": "boolean" },
+        "http": { "type": ["integer", "null"] },
+        "ms": { "type": "integer", "minimum": 0 },
+        "kind": { "oneOf": [{ "$ref": "#/$defs/error_kind" }, { "type": "null" }] },
+        "transport": { "type": ["string", "null"] }
+      }
+    },
+    "math_result": {
+      "type": "object",
+      "required": ["model", "at", "task", "correct", "answered", "ms"],
+      "properties": {
+        "model": { "type": "string" },
+        "at": { "type": "string" },
+        "task": { "type": "string" },
+        "correct": { "type": "boolean" },
+        "answered": { "type": "boolean" },
+        "ms": { "type": "integer", "minimum": 0 },
+        "kind": { "oneOf": [{ "$ref": "#/$defs/error_kind" }, { "type": "null" }] }
+      }
+    },
+    "deep": {
+      "type": "object",
+      "required": ["schema_version", "updated_at"],
+      "properties": {
+        "schema_version": { "const": 1 },
+        "updated_at": { "type": "string" },
+        "run": {
+          "oneOf": [
+            {
+              "type": "object",
+              "required": ["lane", "started_at", "finished_at", "duration_ms", "tested_models"],
+              "properties": {
+                "lane": { "type": "string" },
+                "started_at": { "type": "string" },
+                "finished_at": { "type": "string" },
+                "duration_ms": { "type": "integer", "minimum": 0 },
+                "tested_models": { "type": "integer", "minimum": 0 }
+              }
+            },
+            { "type": "null" }
+          ]
+        },
+        "lmfpd": { "type": "array", "items": { "$ref": "#/$defs/lmfpd_result" } },
+        "images": { "type": "array", "items": { "$ref": "#/$defs/image_result" } },
+        "math": { "type": "array", "items": { "$ref": "#/$defs/math_result" } }
+      }
+    },
+    "history_event": {
+      "type": "object",
+      "required": ["ts", "kind", "id"],
+      "properties": {
+        "ts": { "type": "string" },
+        "kind": {
+          "type": "string",
+          "enum": ["api_status", "model_status", "new_model", "removed_model", "lmfpd", "image", "math"]
+        },
+        "model": { "type": "string" },
+        "status": { "type": "string" },
+        "detail": { "type": "object" },
+        "id": { "type": "string", "pattern": "^[0-9a-f]{16}$" }
+      }
+    },
+    "history_index": {
+      "type": "array",
+      "items": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}$" }
+    },
+    "aa_ratings": {
+      "type": "object",
+      "required": ["schema_version", "source", "index", "fetched_at", "models"],
+      "properties": {
+        "schema_version": { "const": 1 },
+        "source": { "type": "string" },
+        "index": { "type": "string" },
+        "fetched_at": { "type": "string" },
+        "models": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "base_name", "score", "slug"],
+            "properties": {
+              "name": { "type": "string" },
+              "base_name": { "type": "string" },
+              "score": { "type": "integer", "minimum": 0, "maximum": 100 },
+              "slug": { "type": ["string", "null"] }
+            }
+          }
+        }
+      }
+    }
+  }
+}
