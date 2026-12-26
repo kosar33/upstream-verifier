@@ -1,0 +1,20 @@
+<!--
+Copyright (c) 2026 Ilya <kosar.corp@gmail.com>
+SPDX-License-Identifier: AGPL-3.0-only
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as published by
+the Free Software Foundation, version 3.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program.  If not, see <https://www.gnu.org/licenses/>.
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="upstream-verifier">
+  <rect width="64" height="64" rx="12" fill="#15181d"/>
+  <path d="M14 44 L26 20 L34 36 L42 24 L50 44" fill="none" stroke="#57d18f" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

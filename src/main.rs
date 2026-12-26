@@ -863,6 +863,7 @@ fn write_provider_page(out_dir: &Path, provider_key: &str) -> Result<()> {
         )
         .replace("href=\"v1/schema.json\"", "href=\"../../v1/schema.json\"")
         .replace("href=\"app.css\"", "href=\"../../app.css\"")
+        .replace("href=\"favicon.svg\"", "href=\"../../favicon.svg\"")
         .replace("src=\"app.js\"", "src=\"../../app.js\"")
         .replace(
             "<h1>upstream-verifier</h1>",
@@ -1151,6 +1152,7 @@ mod tests {
         assert!(html.contains("href=\"../../v1/providers.json\""));
         assert!(html.contains("href=\"../../v1/schema.json\""));
         assert!(html.contains("href=\"../../app.css\""));
+        assert!(html.contains("href=\"../../favicon.svg\""));
         assert!(html.contains("src=\"../../app.js\""));
         assert!(html.contains("All providers"));
         assert!(html.contains("provider <code>abcdef0123456789</code>"));

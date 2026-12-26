@@ -20,6 +20,7 @@ RATINGS_PATH = ROOT / "site-static/v1/aa_ratings.json"
 INDEX_PATH = ROOT / "site-static/index.html"
 APP_JS_PATH = ROOT / "site-static/app.js"
 APP_CSS_PATH = ROOT / "site-static/app.css"
+FAVICON_PATH = ROOT / "site-static/favicon.svg"
 
 
 def validate_static_site() -> list[str]:
@@ -31,9 +32,11 @@ def validate_static_site() -> list[str]:
         errors.append("index.html contains inline style or script blocks")
     if 'href="app.css"' not in html or 'src="app.js"' not in html:
         errors.append("index.html does not load external app.css and app.js")
+    if 'href="favicon.svg"' not in html:
+        errors.append("index.html does not link favicon.svg")
     if "style=" in html:
         errors.append("index.html contains inline style attributes")
-    for path in (APP_JS_PATH, APP_CSS_PATH):
+    for path in (APP_JS_PATH, APP_CSS_PATH, FAVICON_PATH):
         if not path.is_file():
             errors.append(f"missing static asset: {path.relative_to(ROOT)}")
     if APP_JS_PATH.is_file() and "style=" in APP_JS_PATH.read_text(encoding="utf-8"):
