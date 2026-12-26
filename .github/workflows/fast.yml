@@ -34,37 +34,39 @@ jobs:
   loop:
     runs-on: ubuntu-latest
     timeout-minutes: 350
-    env:
-      PUBLIC_SITE_URL: ${{ vars.PUBLIC_SITE_URL }}
-      PROVIDER_1_BASE_URL: ${{ secrets.UPSTREAM_BASE_URL }}
-      PROVIDER_1_API_KEY: ${{ secrets.UPSTREAM_API_KEY }}
-      PROVIDER_2_BASE_URL: ${{ secrets.PROVIDER_2_BASE_URL }}
-      PROVIDER_2_API_KEY: ${{ secrets.PROVIDER_2_API_KEY }}
-      PROVIDER_3_BASE_URL: ${{ secrets.PROVIDER_3_BASE_URL }}
-      PROVIDER_3_API_KEY: ${{ secrets.PROVIDER_3_API_KEY }}
-      VERIFIER_REQUEST_TIMEOUT_SECS: "25"
-      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - name: Restore verifier binary
         id: cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: target/release/upstream-verifier
-          key: verifier-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'src/**', 'build.rs', 'assets/**') }}
+          key: verifier-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'src/**', 'build.rs', 'assets/**', 'asm/**') }}
           restore-keys: verifier-${{ runner.os }}-
       - name: Build verifier
         if: steps.cache.outputs.cache-hit != 'true'
         run: cargo build --release --locked
       - name: Save verifier binary
         if: steps.cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: target/release/upstream-verifier
-          key: verifier-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'src/**', 'build.rs', 'assets/**') }}
+          key: verifier-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'src/**', 'build.rs', 'assets/**', 'asm/**') }}
       - name: Run fast loop
+        env:
+          PUBLIC_SITE_URL: ${{ vars.PUBLIC_SITE_URL }}
+          PROVIDER_1_BASE_URL: ${{ secrets.UPSTREAM_BASE_URL }}
+          PROVIDER_1_API_KEY: ${{ secrets.UPSTREAM_API_KEY }}
+          PROVIDER_2_BASE_URL: ${{ secrets.PROVIDER_2_BASE_URL }}
+          PROVIDER_2_API_KEY: ${{ secrets.PROVIDER_2_API_KEY }}
+          PROVIDER_3_BASE_URL: ${{ secrets.PROVIDER_3_BASE_URL }}
+          PROVIDER_3_API_KEY: ${{ secrets.PROVIDER_3_API_KEY }}
+          VERIFIER_REQUEST_TIMEOUT_SECS: "25"
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -uo pipefail
           start=$(date +%s)
@@ -86,7 +88,8 @@ jobs:
               if [ "$n" = "1" ]; then default="true"; fi
               out="partials/partial-fast-$n"
               mkdir -p "$out"
-              UPSTREAM_BASE_URL="$base" UPSTREAM_API_KEY="$key" PROVIDER_DEFAULT="$default" \
+              env -u GITHUB_TOKEN -u GH_TOKEN \
+                UPSTREAM_BASE_URL="$base" UPSTREAM_API_KEY="$key" PROVIDER_DEFAULT="$default" \
                 PUBLIC_SITE_URL="$PUBLIC_SITE_URL" VERIFIER_REQUEST_TIMEOUT_SECS="$VERIFIER_REQUEST_TIMEOUT_SECS" \
                 ./target/release/upstream-verifier fast --out-dir "$out" > "fast-$n.log" 2>&1 &
               pids+=("$!")
@@ -110,11 +113,21 @@ jobs:
               cp -r partials "$tmp/partials"
               git -C "$tmp" add partials
               git -C "$tmp" commit -q -m "fast $(date -u +%FT%TZ)"
-              if git -C "$tmp" push --force "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:refs/heads/fast-partials; then
+              askpass=$(mktemp)
+              cat > "$askpass" <<'ASKPASS'
+          #!/bin/sh
+          case "$1" in
+            *Username*) echo "x-access-token" ;;
+            *Password*) echo "$GITHUB_TOKEN" ;;
+          esac
+          ASKPASS
+              chmod +x "$askpass"
+              if GIT_ASKPASS="$askpass" GIT_TERMINAL_PROMPT=0 git -C "$tmp" push --force "https://github.com/${GITHUB_REPOSITORY}.git" HEAD:refs/heads/fast-partials; then
                 gh workflow run publish-fast.yml --repo "$GITHUB_REPOSITORY" --ref main -f partial_ref=fast-partials || echo "publish-fast dispatch failed" >&2
               else
                 echo "partials push failed" >&2
               fi
+              rm -f "$askpass"
               rm -rf "$tmp"
             else
               echo "no partials produced" >&2
@@ -129,4 +142,6 @@ jobs:
           done
       - name: Chain next loop run
         if: success()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: gh workflow run fast.yml --repo "$GITHUB_REPOSITORY" --ref main

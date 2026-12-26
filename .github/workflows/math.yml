@@ -43,42 +43,52 @@ jobs:
     concurrency:
       group: math-test-${{ matrix.provider }}
       cancel-in-progress: false
-    env:
-      UPSTREAM_BASE_URL: ${{ matrix.provider == 1 && secrets.UPSTREAM_BASE_URL || matrix.provider == 2 && secrets.PROVIDER_2_BASE_URL || secrets.PROVIDER_3_BASE_URL }}
-      UPSTREAM_API_KEY: ${{ matrix.provider == 1 && secrets.UPSTREAM_API_KEY || matrix.provider == 2 && secrets.PROVIDER_2_API_KEY || secrets.PROVIDER_3_API_KEY }}
-      PROVIDER_DEFAULT: ${{ matrix.provider == 1 && 'true' || 'false' }}
-      PUBLIC_SITE_URL: ${{ vars.PUBLIC_SITE_URL }}
-      VERIFIER_REQUEST_TIMEOUT_SECS: "300"
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - name: Select suite
         id: select
+        env:
+          REQUESTED_KIND: ${{ github.event.inputs.kind }}
+          SCHEDULE: ${{ github.event.schedule }}
         run: |
-          kind='${{ github.event.inputs.kind }}'
+          kind="${REQUESTED_KIND:-}"
           if [ -z "$kind" ]; then
-            if [ '${{ github.event.schedule }}' = '43 4 * * 0' ]; then
+            if [ "$SCHEDULE" = '43 4 * * 0' ]; then
               kind=heavy
             else
               kind=normal
             fi
           fi
+          case "$kind" in
+            normal|heavy) ;;
+            *) echo "invalid math kind: $kind" >&2; exit 1 ;;
+          esac
           echo "kind=$kind" >> "$GITHUB_OUTPUT"
       - name: Unit tests
         run: cargo test --release --locked
       - name: Build verifier
         run: cargo build --release --locked
       - name: Run math lane
-        run: ./target/release/upstream-verifier math --kind "${{ steps.select.outputs.kind }}" --out-dir partial
+        env:
+          UPSTREAM_BASE_URL: ${{ matrix.provider == 1 && secrets.UPSTREAM_BASE_URL || matrix.provider == 2 && secrets.PROVIDER_2_BASE_URL || secrets.PROVIDER_3_BASE_URL }}
+          UPSTREAM_API_KEY: ${{ matrix.provider == 1 && secrets.UPSTREAM_API_KEY || matrix.provider == 2 && secrets.PROVIDER_2_API_KEY || secrets.PROVIDER_3_API_KEY }}
+          PROVIDER_DEFAULT: ${{ matrix.provider == 1 && 'true' || 'false' }}
+          PUBLIC_SITE_URL: ${{ vars.PUBLIC_SITE_URL }}
+          VERIFIER_REQUEST_TIMEOUT_SECS: "300"
+          MATH_KIND: ${{ steps.select.outputs.kind }}
+        run: ./target/release/upstream-verifier math --kind "$MATH_KIND" --out-dir partial
       - name: Upload partial
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: partial-math-${{ matrix.provider }}
           path: partial/partial.json
           retention-days: 1
           if-no-files-found: error
       - name: Upload verifier binary
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: verifier-bin-${{ matrix.provider }}
           path: target/release/upstream-verifier
@@ -100,12 +110,14 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: partial-math-*
           path: partials
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: verifier-bin-1
           path: bin
@@ -128,10 +140,10 @@ jobs:
           else
             echo "Artificial Analysis refresh failed; using committed snapshot" >&2
           fi
-      - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5
+      - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
         with:
           path: site
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4
