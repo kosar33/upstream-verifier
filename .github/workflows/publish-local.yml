@@ -1,0 +1,79 @@
+# =====================================================================================================================
+# Copyright (c) 2026 Ilya <kosar.corp@gmail.com>
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published by
+# the Free Software Foundation, version 3.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+# =====================================================================================================================
+
+name: publish-local
+
+on:
+  workflow_dispatch:
+    inputs:
+      partial_ref:
+        description: Branch containing partials/partial-fast-*
+        required: true
+        default: local-partials
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages-publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Fetch local partials
+        run: |
+          git fetch origin "${{ inputs.partial_ref }}"
+          git checkout FETCH_HEAD -- partials
+      - name: Build verifier
+        run: cargo build --release --locked
+      - name: Merge into published site data
+        env:
+          PUBLIC_SITE_URL: ${{ vars.PUBLIC_SITE_URL }}
+        run: |
+          test -n "$PUBLIC_SITE_URL" || { echo "PUBLIC_SITE_URL repository variable is required" >&2; exit 1; }
+          for partial in partials/partial-fast-*; do
+            test -d "$partial" || continue
+            ./target/release/upstream-verifier merge --partial-dir "$partial" --out-dir site --site-url "$PUBLIC_SITE_URL"
+          done
+          mkdir -p site
+          cp -r site-static/. site/
+      - name: Refresh Artificial Analysis ratings
+        run: |
+          if python3 scripts/fetch_aa_ratings.py > /tmp/aa_ratings.json; then
+            cp /tmp/aa_ratings.json site/v1/aa_ratings.json
+          else
+            echo "Artificial Analysis refresh failed; using committed snapshot" >&2
+          fi
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
