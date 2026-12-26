@@ -685,7 +685,6 @@ fn run_merge_with_prefix(
             "merge: stale partial skipped lane={} provider={} finished_at={}",
             partial.lane, provider_key, partial.finished_at
         );
-        return Ok(());
     }
     let provider_dir = out_dir.join("providers").join(&provider_key);
     write_site(
@@ -952,7 +951,58 @@ fn write_partial(out_dir: &PathBuf, partial: &Partial) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::thread;
+
     use super::*;
+    use upstream_verifier::model::ModelsDoc;
+
+    fn serve_site(
+        routes: HashMap<&'static str, (u16, String)>,
+        expected_requests: usize,
+    ) -> (String, thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let routes = Arc::new(routes);
+        let server = thread::spawn(move || {
+            for _ in 0..expected_requests {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buffer = Vec::new();
+                let mut chunk = [0u8; 1024];
+                loop {
+                    let read = stream.read(&mut chunk).unwrap();
+                    if read == 0 {
+                        break;
+                    }
+                    buffer.extend_from_slice(&chunk[..read]);
+                    if buffer.windows(4).any(|window| window == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let request = String::from_utf8_lossy(&buffer);
+                let path = request
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .unwrap_or("/");
+                let (status, body) = routes
+                    .get(path)
+                    .cloned()
+                    .unwrap_or_else(|| (404, String::new()));
+                let reason = if status == 200 { "OK" } else { "Error" };
+                let response = format!(
+                    "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                stream.write_all(response.as_bytes()).unwrap();
+            }
+        });
+        (format!("http://{address}"), server)
+    }
 
     fn probe(model: &str, ok: bool, kind: Option<ErrorKind>) -> ModelProbe {
         ModelProbe {
@@ -1175,6 +1225,52 @@ mod tests {
         .unwrap_err();
         assert!(error.to_string().contains("failed") || error.to_string().contains("HTTP"));
         assert!(!out_dir.join("providers/abcdef0123456789").exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn stale_partial_still_rebuilds_current_site() {
+        let mut status = StatusDoc {
+            schema_version: 1,
+            updated_at: "2026-12-25T00:00:02Z".to_string(),
+            ..Default::default()
+        };
+        status.runs.fast.at = Some("2026-12-25T00:00:02Z".to_string());
+        let routes = HashMap::from([
+            (
+                "/v1/status.json",
+                (200, serde_json::to_string(&status).unwrap()),
+            ),
+            (
+                "/v1/models.json",
+                (200, serde_json::to_string(&ModelsDoc::default()).unwrap()),
+            ),
+            ("/v1/deep.json", (404, String::new())),
+            ("/v1/history/index.json", (404, String::new())),
+            ("/v1/providers.json", (404, String::new())),
+        ]);
+        let (base, server) = serve_site(routes, 5);
+        let root = std::env::temp_dir().join(format!(
+            "upstream-verifier-stale-rebuild-{}",
+            std::process::id()
+        ));
+        let partial_dir = root.join("partial");
+        let out_dir = root.join("out");
+        fs::create_dir_all(&partial_dir).unwrap();
+        fs::write(
+            partial_dir.join("partial.json"),
+            r#"{"lane":"fast","started_at":"2026-12-25T00:00:00Z","finished_at":"2026-12-25T00:00:01Z","duration_ms":1000,"provider_id":"abcdef0123456789","provider_default":true,"inventory":["a"]}"#,
+        )
+        .unwrap();
+        run_merge_with_prefix(&partial_dir, &out_dir, Some(base), "").unwrap();
+        assert!(out_dir.join("v1/status.json").exists());
+        assert!(out_dir.join("v1/models.json").exists());
+        assert!(
+            out_dir
+                .join("providers/abcdef0123456789/index.html")
+                .exists()
+        );
+        server.join().unwrap();
         let _ = fs::remove_dir_all(&root);
     }
 

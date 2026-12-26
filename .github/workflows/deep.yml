@@ -139,6 +139,7 @@ jobs:
               *) env -u MODEL_ID_PREFIX ./bin/upstream-verifier merge --partial-dir "$partial" --out-dir site --site-url "$PUBLIC_SITE_URL" ;;
             esac
           done
+          test -d site/v1 || { echo "no partials merged; refusing to publish an empty site" >&2; exit 1; }
           mkdir -p site
           cp -r site-static/. site/
       - name: Refresh Artificial Analysis ratings
