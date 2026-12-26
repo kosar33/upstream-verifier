@@ -97,8 +97,8 @@ flowchart TB
     end
     subgraph After
         A1[HTTP error] --> A2{Where did it happen?}
-        A2 -->|health, auth, maintenance, all channels limited| A3[API state changed; sweep stops early and preserves prior model results]
-        A2 -->|fast probe: 404, 403, no channel, unsupported| A4[model unavailable; deeper tests skip]
+        A2 -->|health, auth/forbidden, maintenance, all channels limited| A3[API state changed; sweep stops early and preserves prior model results]
+        A2 -->|fast probe: 404, no channel, unsupported| A4[model unavailable; deeper tests skip]
         A2 -->|fast probe: 429, 5xx, timeout| A5[model degraded; after 2 consecutive failures unavailable]
         A2 -->|image request rejected| A6[image check failed, model availability unchanged]
         A2 -->|wrong math answer| A7[available, quality result recorded]
@@ -113,11 +113,11 @@ flowchart TB
 | `deep` | every 6 hours | LMFPD (3 samples) + image acceptance for every currently working model; new models get the full normal math suite | none: every run covers all currently working models |
 | `math` | daily at 03:17 UTC | one rotating normal reference task for one model shard (up to 12 models) | full cycle covers every task/model pair |
 | `heavy` | weekly, Sunday 04:43 UTC | one heavy reference task for the configured cohort and new models | no shard |
-| `ci` | push / pull request | unit tests | — |
+| `ci` | push / pull request | fmt, clippy, Rust tests (debug and release), Python/JS tests, schema validation | — |
 
 The slot for `math` is derived from wall-clock time, not from a local counter, so a delayed or re-run job still picks a deterministic shard. The `fast` lane is not sharded: every run visits the complete current inventory. `deep` is also not sharded: every run covers all models whose latest fast availability probe is `ok`, plus new models that still need their first deep pass. A newly discovered model is included in the next `fast` sweep and in the next `deep` run.
 
-`deep` records transient per-model failures and continues with the next model; only global auth, maintenance, or global rate-limit failures stop the run.
+`deep` records transient per-model failures and continues with the next model; only global auth/forbidden, maintenance, or global rate-limit failures stop the run.
 
 `PUBLIC_SITE_URL` is required by the publish step. The current published state is read before merging, so history and accumulated model data are not discarded by a single job.
 
@@ -125,9 +125,9 @@ The slot for `math` is derived from wall-clock time, not from a local counter, s
 
 The verifier can check several providers. Each provider has its own page and its own `v1/` data under `providers/<id>/`; the root `v1/` remains the default provider for backward compatibility.
 
-The public provider identifier is the first 16 hexadecimal characters of SHA-256 over the provider base URL with trailing slashes removed. The raw endpoint URL is never published. The root page links to every provider page through `v1/providers.json`; a provider page shows the same dashboard as the root page, but reads its own relative `v1/` files.
+The public provider identifier is the first 16 hexadecimal characters of SHA-256 over the provider base URL with trailing slashes removed. The raw endpoint URL is never published. The root page links to every provider page through `v1/providers.json`; a provider page shows the same dashboard as the root page, reads its own relative `v1/` data, and links back to the root `providers.json`/`schema.json` and the provider list.
 
-The workflows use a provider matrix. Slot 1 uses the existing `UPSTREAM_BASE_URL` and `UPSTREAM_API_KEY` secrets and is the default provider. Slot 2 uses `PROVIDER_2_BASE_URL` and `PROVIDER_2_API_KEY`; slot 3 uses `PROVIDER_3_BASE_URL` and `PROVIDER_3_API_KEY`. To add another provider, add a matrix slot and extend the env mapping with the corresponding secrets; no provider name or endpoint belongs in the repository.
+The `fast` loop runs providers 1–3 in parallel; `deep` and `math` use a provider matrix. Slot 1 uses the existing `UPSTREAM_BASE_URL` and `UPSTREAM_API_KEY` secrets and is the default provider. Slot 2 uses `PROVIDER_2_BASE_URL` and `PROVIDER_2_API_KEY`; slot 3 uses `PROVIDER_3_BASE_URL` and `PROVIDER_3_API_KEY`. To add another provider, extend the fast loop, the deep/math matrix, and the env mapping with the corresponding secrets; no provider name or endpoint belongs in the repository.
 
 Each lane has one publish job. It downloads every provider partial from that run, merges them into one site directory, and deploys Pages once, so a provider job cannot replace another provider's files.
 
@@ -150,7 +150,7 @@ All timestamps are UTC RFC 3339. JSON is compact; fields may be added in a compa
 | `v1/history/YYYY-MM.jsonl` | event log, one JSON object per line |
 | `v1/schema.json` | JSON Schema for the public documents |
 
-`runs.deep.tested` counts distinct models; `runs.fast.tested` counts availability probes; `runs.math.tested` and `runs.heavy.tested` count model/task results.
+`runs.deep.tested` counts distinct models with non-global deep results; `runs.fast.tested` counts distinct models with a non-global availability probe; `runs.math.tested` and `runs.heavy.tested` count model/task results.
 
 History stores events and changes, not a snapshot per run. Events carry a deterministic 16-hex id derived from their content, so a repeated merge cannot duplicate them.
 
@@ -168,7 +168,7 @@ The `availability` object in `status.json` makes a partial sweep explicit:
 }
 ```
 
-`checked_models` counts models with an actual non-global probe result, not just attempts. If the inventory request fails or a global rate limit, auth failure, or maintenance response stops the sweep before all listed models are checked, `complete` is `false`, `coverage` shows the fraction actually checked, and `stop_reason` names the cause. Individual model failures such as timeouts, 429s, or 5xx responses are recorded per model and do not interrupt the `fast` sweep. Unchecked models keep their previous status and `last_availability.at`; they are not marked unavailable. `last_math` remains as a backward-compatible alias of the same cheap availability probe.
+`checked_models` counts models with an actual non-global probe result, not just attempts. If the inventory request fails or a global rate limit, auth/forbidden failure, or maintenance response stops the sweep before all listed models are checked, `complete` is `false`, `coverage` shows the fraction actually checked, and `stop_reason` names the cause. Individual model failures such as timeouts, 429s, or 5xx responses are recorded per model and do not interrupt the `fast` sweep. Unchecked models keep their previous status and `last_availability.at`; they are not marked unavailable. `last_math` remains as a backward-compatible alias of the same cheap availability probe.
 
 A minimal consumer:
 
@@ -192,7 +192,7 @@ Use the status fields for routing and the quality fields for evidence. Do not us
 
 A `fast` run attempts one logical generation for every model in the current inventory (for example, 37 models means at least 37 requests every 15 minutes). A deep run covers every model whose latest fast availability probe is `ok`, plus new models in the current inventory. The image asset is a small committed PNG, so consumers can reproduce the input.
 
-The `fast` lane uses a 25-second per-request timeout. With 37 listed models and one transport fallback per model, the request budget is about 31 minutes at the theoretical maximum, within the 40-minute job timeout. This is still a meaningful upstream load; when the API rate-limits the sweep, the published coverage and per-model timestamps show exactly what was checked.
+The `fast` lane uses a 25-second per-request timeout. With 37 listed models and one transport fallback per model, the request budget is about 31 minutes at the theoretical maximum, within the 350-minute job timeout and the 5h35m loop window. This is still a meaningful upstream load; when the API rate-limits the sweep, the published coverage and per-model timestamps show exactly what was checked.
 
 ## Failure scenarios
 
@@ -202,7 +202,7 @@ The `fast` lane uses a 25-second per-request timeout. With 37 listed models and 
 | API 503 maintenance | marks API maintenance, stops the sweep early, preserves previous per-model results |
 | API 429 with “all channels limited” | marks API rate limited, stops the sweep early, preserves previous per-model results |
 | Health timeout / network error | marks API unavailable, publishes an incomplete sweep, preserves previous per-model results |
-| Model-specific 404 / 403 / no channel / unsupported | recorded with its `kind`; `fast` marks the model unavailable, `deep` skips it on an LMFPD failure, `math` does not rewrite availability |
+| Model-specific 404 / no channel / unsupported | recorded with its `kind`; `fast` marks the model unavailable, `deep` skips it on an LMFPD failure, `math` does not rewrite availability |
 | Fast probe 429 / 5xx / timeout | marks the model degraded; two consecutive failures mark it unavailable |
 | Global rate limit or API outage in the middle of a sweep | records the API state, marks availability incomplete, preserves previous model results |
 | Transient failures in a row | `fast` and `deep` record them per model and continue until every listed model is attempted; `math` still stops its current shard to limit load |
@@ -211,7 +211,7 @@ The `fast` lane uses a 25-second per-request timeout. With 37 listed models and 
 | Math answer is wrong | records `correct = false`; model availability is separate |
 | Upstream returns an unexpected body | sanitized `bad_response` kind; raw body is not published |
 
-No raw upstream error message is written to the public JSON. The merge step is idempotent for repeated events and guards against overwriting newer per-model observations with older ones.
+No raw upstream error message is written to the public JSON. The merge step is idempotent for repeated events, skips stale partials, and guards against overwriting newer per-model observations with older ones.
 
 ## New and removed models
 
@@ -220,7 +220,7 @@ On each inventory change:
 1. A model that was not in the previous inventory is added with `new: true` and a `new_model` history event.
 2. `fast` gives it an availability probe in the next full inventory sweep.
 3. `deep` gives it LMFPD, image acceptance, and all normal reference math tasks, at the front of the deep run.
-4. The `new` flag clears after a conclusive LMFPD result, an accepted image, and at least one reference math result.
+4. The `new` flag clears after a conclusive LMFPD result, an accepted image, and at least one answered reference math result without an error kind.
 5. A model missing from the current inventory becomes `removed` with a `removed_model` event. Its history is kept.
 
 The full normal math suite for a new model is intentionally more expensive than one math shard: it is how the verifier obtains a meaningful quality sample before treating the model as settled.
@@ -249,7 +249,7 @@ Optional environment variables:
 | `VERIFIER_LMFPD_TIMEOUT_SECS` | `120` | LMFPD per-request timeout |
 | `VERIFIER_LMFPD_PARALLEL` | `1` | LMFPD parallel samples (clamped to 1..3) |
 | `VERIFIER_UPSTREAM_TRANSPORT` | `auto` | prefer `responses` or `chat_completions`; `auto` uses responses first |
-| `PROVIDER_DEFAULT` | `true` | whether this run writes the root `v1/` documents as the default provider; the workflow sets it per matrix slot |
+| `PROVIDER_DEFAULT` | `true` | whether this run writes the root `v1/` documents as the default provider; the workflow sets it per provider |
 | `MODEL_ID_PREFIX` | empty | optional upstream model-id prefix: stripped from published ids and re-added on upstream calls; workflows set it per provider |
 | `LMFPD_DATA_DIR` | unset | local LMFPD reference directory for offline development |
 | `MATH_TASKS_PATH` | `tasks/reference_math.json` | reference task file |

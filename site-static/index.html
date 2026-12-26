@@ -20,6 +20,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Public, machine-readable evidence about external model APIs: availability, image acceptance, LMFPD fingerprints, and reference math results.">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
   <title>upstream-verifier</title>
   <style>
@@ -52,12 +53,15 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
     .bar-track { height: 14px; background: var(--line); border-radius: 999px; overflow: hidden; }
     .bar-fill { height: 100%; min-width: 2px; border-radius: 999px; background: linear-gradient(90deg, #3b82f6, #22c55e); }
     .bar-score { text-align: right; font-size: 13px; font-weight: 650; font-variant-numeric: tabular-nums; }
+    .table-wrap { overflow-x: auto; }
+    .table-wrap table { min-width: 680px; }
   </style>
 </head>
 <body>
 <main>
   <h1>upstream-verifier</h1>
   <p>Public, machine-readable evidence about external model APIs. Provider pages are identified by the first 16 hex characters of SHA-256 of the endpoint URL; raw endpoints and credentials are not part of this site.</p>
+  <noscript><p class="small bad">This dashboard needs JavaScript to load the published JSON files. The raw data is available at <a href="v1/status.json">v1/status.json</a> and <a href="v1/models.json">v1/models.json</a>.</p></noscript>
   <div class="links">
     <a href="v1/status.json">status.json</a>
     <a href="v1/models.json">models.json</a>
@@ -71,9 +75,9 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
   <p class="small" id="providers-note" hidden>Each link opens the verification page for one provider. The identifier is derived from the endpoint URL; the URL itself is not published.</p>
   <div class="links" id="providers"></div>
 
-  <div class="grid" id="summary"></div>
+  <div class="grid" id="summary"><div class="card muted">Loading…</div></div>
   <h2>Last runs</h2>
-  <div class="grid" id="runs"></div>
+  <div class="grid" id="runs"><div class="card muted">Loading…</div></div>
   <p class="small" id="meta"></p>
   <p class="small" id="sweep"></p>
 
@@ -83,17 +87,21 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
   <h2>Models</h2>
   <p class="small">Availability is separate from quality. The availability probe timestamp is per model, so an incomplete sweep never makes old evidence look fresh. <code>new</code> means the model was discovered in the latest inventory and the deep suite has not finished yet.</p>
-  <table>
-    <thead><tr><th>Model</th><th>Status</th><th>Availability probe</th><th>Image</th><th>Fingerprint</th><th>Reference math</th></tr></thead>
-    <tbody id="models"></tbody>
-  </table>
+  <div class="table-wrap">
+    <table aria-label="Models">
+      <thead><tr><th scope="col">Model</th><th scope="col">Status</th><th scope="col">Availability probe</th><th scope="col">Image</th><th scope="col">Fingerprint</th><th scope="col">Reference math</th></tr></thead>
+      <tbody id="models"><tr><td colspan="6" class="muted small">Loading…</td></tr></tbody>
+    </table>
+  </div>
 
   <h2>Recent events</h2>
   <p class="small">Only events and changes are kept; snapshots of every run are not stored.</p>
-  <table>
-    <thead><tr><th>UTC time</th><th>Kind</th><th>Model</th><th>Status</th></tr></thead>
-    <tbody id="events"></tbody>
-  </table>
+  <div class="table-wrap">
+    <table aria-label="Recent events">
+      <thead><tr><th scope="col">UTC time</th><th scope="col">Kind</th><th scope="col">Model</th><th scope="col">Status</th></tr></thead>
+      <tbody id="events"><tr><td colspan="4" class="muted small">Loading…</td></tr></tbody>
+    </table>
+  </div>
   <p class="small">Source and license: <a href="https://github.com/kosar33/upstream-verifier">GitHub</a> · <a href="https://github.com/kosar33/upstream-verifier/blob/main/README.md">English</a> / <a href="https://github.com/kosar33/upstream-verifier/blob/main/README.ru.md">Русский</a> / <a href="https://github.com/kosar33/upstream-verifier/blob/main/README.zh-CN.md">中文</a> · <a href="https://github.com/kosar33/upstream-verifier/blob/main/COMMERCIAL_LICENSE.md">Commercial license</a> · <a href="mailto:kosar.corp@gmail.com">kosar.corp@gmail.com</a></p>
 </main>
 <script>
@@ -212,7 +220,11 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
       const sm = probe ? (probe.ok ? (probe.correct === false ? "ok (wrong math)" : "ok") : (probe.kind || "error")) : "—";
       const smFreshness = probe && probe.at ? ` <span class="muted small">${esc(fmt(probe.at))}</span>` : "";
       const image = model.last_image && typeof model.last_image === "object" ? model.last_image : null;
-      const im = image ? (image.accepted ? "accepted" : (image.kind || "rejected")) : "—";
+      const im = image
+        ? (typeof image.accepted === "boolean"
+          ? (image.accepted ? "accepted" : (image.kind || "rejected"))
+          : (image.kind || "—"))
+        : "—";
       const lmfpd = model.last_lmfpd && typeof model.last_lmfpd === "object" ? model.last_lmfpd : null;
       const probabilityValue = lmfpd ? Number(lmfpd.probability) : NaN;
       const probability = Number.isFinite(probabilityValue)
@@ -285,9 +297,10 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
       const ids = [...entry.modelIds].sort();
       const count = entry.modelIds.size > 1 ? ` <span class="muted small">×${entry.modelIds.size}</span>` : "";
       const partial = entry.partial ? ' <span class="warn small">partial</span>' : "";
-      const tip = `recognized: ${names.join(", ")}\nmodel ids: ${ids.join(", ")}\nAA: ${entry.aa.name} (${entry.aa.score})`;
+      const aaName = entry.aa.name ?? entry.aa.base_name ?? "";
+      const tip = `recognized: ${names.join(", ")}\nmodel ids: ${ids.join(", ")}\nAA: ${aaName} (${entry.aa.score})`;
       const width = Math.max(0, Math.min(100, Number(entry.aa.score) || 0));
-      return `<div class="bar-row" title="${esc(tip)}"><div class="bar-name">${esc(entry.aa.base_name ?? entry.aa.name ?? "")}${count}${partial}</div><div class="bar-track"><div class="bar-fill" style="width:${width}%"></div></div><div class="bar-score">${esc(entry.aa.score)}</div></div>`;
+      return `<div class="bar-row" title="${esc(tip)}"><div class="bar-name">${esc(entry.aa.base_name ?? entry.aa.name ?? "")}${count}${partial}</div><div class="bar-track" role="progressbar" aria-label="${esc(aaName)} score" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${width}"><div class="bar-fill" style="width:${width}%"></div></div><div class="bar-score">${esc(entry.aa.score)}</div></div>`;
     }).join("") : '<div class="muted">No working model with a recognized name and an Artificial Analysis match yet.</div>';
   };
 

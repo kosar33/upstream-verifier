@@ -145,8 +145,3 @@ jobs:
             fi
             sleep "$sleep_for"
           done
-      - name: Chain next loop run
-        if: success()
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh workflow run fast.yml --repo "$GITHUB_REPOSITORY" --ref main

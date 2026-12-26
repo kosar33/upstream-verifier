@@ -91,8 +91,8 @@ flowchart TB
     end
     subgraph After
         A1[HTTP 错误] --> A2{发生在哪里？}
-        A2 -->|健康、认证、维护、所有通道受限| A3[API 状态改变；扫描提前停止并保留先前模型结果]
-        A2 -->|fast 探针：404、403、无通道、不支持| A4[模型不可用；跳过更深的测试]
+        A2 -->|健康、认证/禁止、维护、所有通道受限| A3[API 状态改变；扫描提前停止并保留先前模型结果]
+        A2 -->|fast 探针：404、无通道、不支持| A4[模型不可用；跳过更深的测试]
         A2 -->|fast 探针：429、5xx、超时| A5[模型降级；连续 2 次失败后不可用]
         A2 -->|图像请求被拒绝| A6[图像检查失败，模型可用性不变]
         A2 -->|数学答案错误| A7[模型可用，记录质量结果]
@@ -107,11 +107,11 @@ flowchart TB
 | `deep` | 每 6 小时 | 对所有当前可工作的模型执行 LMFPD（3 个样本）+ 图像接受；新模型获得全部普通数学题 | 不分片：每次运行覆盖所有当前可工作的模型 |
 | `math` | 每天 03:17 UTC | 一个模型分片（最多 12 个）的一道轮换普通参考题 | 完整周期覆盖每一对题目/模型 |
 | `heavy` | 每周日 04:43 UTC | 配置队列和新模型的一道 heavy 参考题 | 不分片 |
-| `ci` | push / pull request | 单元测试 | — |
+| `ci` | push / pull request | fmt、clippy、Rust 测试（debug 和 release）、Python/JS 测试、schema 校验 | — |
 
 `math` 的时间槽由墙上时钟推导，而不是本地计数器，因此延迟或重跑的作业仍会选择确定性分片。`fast` 通道不分片：每次运行都会遍历当前完整清单。`deep` 也不分片：每次运行覆盖最近一次 `fast` 可用性探针为 `ok` 的所有模型，以及仍需首次 deep 检查的新模型。新发现的模型会进入下一次 `fast` 扫描和下一次 `deep` 运行。
 
-`deep` 会记录单个模型的临时失败并继续检查下一个模型；只有全局 auth、maintenance 或 global rate limit 失败才会停止运行。
+`deep` 会记录单个模型的临时失败并继续检查下一个模型；只有全局 auth/forbidden、maintenance 或 global rate limit 失败才会停止运行。
 
 发布步骤需要 `PUBLIC_SITE_URL`。合并前会读取当前已发布状态，因此单个作业不会丢弃历史和累计模型数据。
 
@@ -119,9 +119,9 @@ flowchart TB
 
 验证器可以检查多个提供商。每个提供商都有自己的页面和位于 `providers/<id>/` 下的 `v1/` 数据；根目录 `v1/` 继续作为默认提供商，以保持向后兼容。
 
-公开的提供商标识符是提供商基础 URL（去掉末尾斜杠）的 SHA-256 前 16 个十六进制字符。原始端点 URL 永远不会发布。根页面通过 `v1/providers.json` 链接到每个提供商页面；提供商页面显示相同的仪表板，但读取自己的相对 `v1/` 文件。
+公开的提供商标识符是提供商基础 URL（去掉末尾斜杠）的 SHA-256 前 16 个十六进制字符。原始端点 URL 永远不会发布。根页面通过 `v1/providers.json` 链接到每个提供商页面；提供商页面显示相同的仪表板，读取自己的相对 `v1/` 数据，并链接回根目录的 `providers.json`/`schema.json` 和提供商列表。
 
-工作流使用提供商矩阵。槽位 1 使用现有的 `UPSTREAM_BASE_URL` 和 `UPSTREAM_API_KEY` 密钥，并作为默认提供商。槽位 2 使用 `PROVIDER_2_BASE_URL` 和 `PROVIDER_2_API_KEY`；槽位 3 使用 `PROVIDER_3_BASE_URL` 和 `PROVIDER_3_API_KEY`。要添加另一个提供商，请添加矩阵槽位并扩展 env 映射及相应密钥；提供商名称和端点不应出现在仓库中。
+`fast` 循环并行运行提供商 1–3；`deep` 和 `math` 使用提供商矩阵。槽位 1 使用现有的 `UPSTREAM_BASE_URL` 和 `UPSTREAM_API_KEY` 密钥，并作为默认提供商。槽位 2 使用 `PROVIDER_2_BASE_URL` 和 `PROVIDER_2_API_KEY`；槽位 3 使用 `PROVIDER_3_BASE_URL` 和 `PROVIDER_3_API_KEY`。要添加另一个提供商，请扩展 fast 循环、deep/math 矩阵和 env 映射及相应密钥；提供商名称和端点不应出现在仓库中。
 
 每个通道只有一个发布作业。它下载本次运行所有提供商的 partial 产物，合并到一个站点目录，然后只部署一次 Pages，因此一个提供商的作业不会替换另一个提供商的文件。
 
@@ -144,7 +144,7 @@ flowchart TB
 | `v1/history/YYYY-MM.jsonl` | 事件日志，每行一个 JSON 对象 |
 | `v1/schema.json` | 公开文档的 JSON Schema |
 
-`runs.deep.tested` 统计不同模型数；`runs.fast.tested` 统计可用性探针数；`runs.math.tested` 和 `runs.heavy.tested` 统计模型/题目结果数。
+`runs.deep.tested` 统计具有非全局 deep 结果的不同模型数；`runs.fast.tested` 统计具有非全局可用性探针的不同模型数；`runs.math.tested` 和 `runs.heavy.tested` 统计模型/题目结果数。
 
 历史记录保存事件和变化，而不是每次运行的快照。事件带有由其内容推导出的确定性 16 位十六进制 id，因此重复合并不会产生重复事件。
 
@@ -162,7 +162,7 @@ flowchart TB
 }
 ```
 
-`checked_models` 统计的是获得了实际非全局探针结果的模型，而不只是尝试次数。如果清单请求失败，或者全局速率限制、认证失败、维护响应使扫描在检查完所有清单模型之前停止，那么 `complete` 为 `false`，`coverage` 显示实际检查的比例，`stop_reason` 给出原因。单个模型的超时、429 或 5xx 等失败会按模型记录，不会中断 `fast` 扫描。未检查的模型保留之前的状态和 `last_availability.at`，不会被标记为不可用。`last_math` 继续作为同一个低成本可用性探针的向后兼容别名。
+`checked_models` 统计的是获得了实际非全局探针结果的模型，而不只是尝试次数。如果清单请求失败，或者全局速率限制、认证/禁止失败、维护响应使扫描在检查完所有清单模型之前停止，那么 `complete` 为 `false`，`coverage` 显示实际检查的比例，`stop_reason` 给出原因。单个模型的超时、429 或 5xx 等失败会按模型记录，不会中断 `fast` 扫描。未检查的模型保留之前的状态和 `last_availability.at`，不会被标记为不可用。`last_math` 继续作为同一个低成本可用性探针的向后兼容别名。
 
 最小消费者示例：
 
@@ -186,7 +186,7 @@ curl -fsS "$BASE/v1/models.json" | jq '.models | to_entries[] | select(.value.st
 
 每次 `fast` 运行会尝试为当前清单中的每个模型执行一次逻辑生成（例如 37 个模型意味着每 15 分钟至少 37 次请求）。一次 deep 运行覆盖最近一次 fast 可用性探针为 `ok` 的所有模型，以及当前清单中的新模型。图像资源是提交到仓库的小型 PNG，消费者可以复现输入。
 
-`fast` 通道将单次请求超时设为 25 秒。对于 37 个模型且每个模型最多一次传输回退，理论请求预算上限约为 31 分钟，低于作业的 40 分钟超时。这仍会给上游带来明显负载；如果 API 限流，已发布的覆盖率和各模型时间戳会准确显示实际检查内容。
+`fast` 通道将单次请求超时设为 25 秒。对于 37 个模型且每个模型最多一次传输回退，理论请求预算上限约为 31 分钟，低于作业的 350 分钟超时和 5 小时 35 分钟的循环窗口。这仍会给上游带来明显负载；如果 API 限流，已发布的覆盖率和各模型时间戳会准确显示实际检查内容。
 
 ## 失败场景
 
@@ -196,7 +196,7 @@ curl -fsS "$BASE/v1/models.json" | jq '.models | to_entries[] | select(.value.st
 | API 503 维护 | 标记 API 维护，提前停止扫描，保留之前的模型结果 |
 | API 429 且“所有通道受限” | 标记 API 速率受限，提前停止扫描，保留之前的模型结果 |
 | 健康检查超时 / 网络错误 | 标记 API 不可用，发布不完整扫描，保留之前的模型结果 |
-| 特定模型：404 / 403 / 无通道 / 不支持 | 用 `kind` 记录；`fast` 将模型标记为不可用，`deep` 在 LMFPD 失败时跳过该模型，`math` 不重写可用性 |
+| 特定模型：404 / 无通道 / 不支持 | 用 `kind` 记录；`fast` 将模型标记为不可用，`deep` 在 LMFPD 失败时跳过该模型，`math` 不重写可用性 |
 | fast 探针：429 / 5xx / 超时 | 将模型标记为降级；连续两次失败标记为不可用 |
 | 扫描过程中遇到全局速率限制或 API 故障 | 记录 API 状态，将可用性标记为不完整，保留之前的模型结果 |
 | 连续临时失败 | `fast` 和 `deep` 会按模型记录并继续，直到尝试检查完整个清单；`math` 仍会停止当前分片以限制负载 |
@@ -205,7 +205,7 @@ curl -fsS "$BASE/v1/models.json" | jq '.models | to_entries[] | select(.value.st
 | 数学答案错误 | 记录 `correct = false`；模型可用性单独计算 |
 | 上游返回意外响应体 | 记录经过净化的 `bad_response` 类型；不发布原始响应体 |
 
-公开 JSON 中不写入原始上游错误消息。合并步骤对重复事件是幂等的，并防止较旧的单模型观察覆盖较新的观察。
+公开 JSON 中不写入原始上游错误消息。合并步骤对重复事件是幂等的，跳过过期的 partial，并防止较旧的单模型观察覆盖较新的观察。
 
 ## 新增和移除模型
 
@@ -214,7 +214,7 @@ curl -fsS "$BASE/v1/models.json" | jq '.models | to_entries[] | select(.value.st
 1. 不在之前清单中的模型会以 `new: true` 和 `new_model` 历史事件加入。
 2. `fast` 会在下一次完整清单扫描中检查其可用性。
 3. `deep` 会在 deep 运行最前面为它执行 LMFPD、图像接受和全部普通参考数学题。
-4. 只有得到确定的 LMFPD 结果、接受图像并至少得到一个参考数学结果后，`new` 标志才会清除。
+4. 只有得到确定的 LMFPD 结果、接受图像并至少得到一个已作答且没有错误 `kind` 的参考数学结果后，`new` 标志才会清除。
 5. 从当前清单中消失的模型会变成 `removed`，并产生 `removed_model` 事件。其历史保留。
 
 对新模型执行完整普通数学套件故意比一个 math 分片更昂贵：这样验证器才能在把模型视为稳定之前获得有意义的样本。
@@ -243,7 +243,7 @@ curl -fsS "$BASE/v1/models.json" | jq '.models | to_entries[] | select(.value.st
 | `VERIFIER_LMFPD_TIMEOUT_SECS` | `120` | 单次 LMFPD 请求超时 |
 | `VERIFIER_LMFPD_PARALLEL` | `1` | LMFPD 样本并行数（限制为 1..3） |
 | `VERIFIER_UPSTREAM_TRANSPORT` | `auto` | 优先使用 `responses` 或 `chat_completions`；`auto` 先使用 responses |
-| `PROVIDER_DEFAULT` | `true` | 是否将根 `v1/` 文档写为默认提供商；工作流按矩阵槽位设置 |
+| `PROVIDER_DEFAULT` | `true` | 是否将根 `v1/` 文档写为默认提供商；工作流为默认提供商设置 |
 | `MODEL_ID_PREFIX` | 空 | 可选的上游模型 id 前缀：发布时去掉，请求上游时加回；工作流按提供商设置 |
 | `LMFPD_DATA_DIR` | 未设置 | 用于离线开发的本地 LMFPD 参考数据目录 |
 | `MATH_TASKS_PATH` | `tasks/reference_math.json` | 参考题文件 |
