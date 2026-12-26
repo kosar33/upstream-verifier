@@ -74,30 +74,23 @@ impl Config {
             .ok()
             .map(|s| s.trim_end_matches('/').to_string())
             .filter(|s| !s.is_empty());
-        let provider_default = env::var("PROVIDER_DEFAULT")
-            .map(|value| {
-                !matches!(
-                    value.trim().to_ascii_lowercase().as_str(),
-                    "0" | "false" | "no" | "off"
-                )
-            })
-            .unwrap_or(true);
+        let provider_default = env_bool("PROVIDER_DEFAULT", true)?;
         let model_prefix = normalize_model_prefix(&env::var("MODEL_ID_PREFIX").unwrap_or_default());
         let tasks_path =
             env::var("MATH_TASKS_PATH").unwrap_or_else(|_| "tasks/reference_math.json".to_string());
         let tasks = load_tasks(Path::new(&tasks_path))?;
         let cohort_path =
             env::var("HEAVY_COHORT_PATH").unwrap_or_else(|_| "config/heavy_cohort.txt".to_string());
-        let heavy_cohort = load_lines(Path::new(&cohort_path));
+        let heavy_cohort = load_lines(Path::new(&cohort_path))?;
         let lmfp_data_dir = env::var("LMFPD_DATA_DIR")
             .ok()
             .filter(|s| !s.is_empty())
             .map(PathBuf::from);
 
-        let math_shard_size = env_usize("VERIFIER_MATH_SHARD", 12).max(1);
-        let request_timeout = Duration::from_secs(env_u64("VERIFIER_REQUEST_TIMEOUT_SECS", 180));
-        let lmfp_timeout = Duration::from_secs(env_u64("VERIFIER_LMFPD_TIMEOUT_SECS", 120));
-        let lmfp_parallel = env_usize("VERIFIER_LMFPD_PARALLEL", 1).clamp(1, 3);
+        let math_shard_size = env_usize("VERIFIER_MATH_SHARD", 12)?.max(1);
+        let request_timeout = Duration::from_secs(env_u64("VERIFIER_REQUEST_TIMEOUT_SECS", 180)?);
+        let lmfp_timeout = Duration::from_secs(env_u64("VERIFIER_LMFPD_TIMEOUT_SECS", 120)?);
+        let lmfp_parallel = env_usize("VERIFIER_LMFPD_PARALLEL", 1)?.clamp(1, 3);
         let transport = match env::var("VERIFIER_UPSTREAM_TRANSPORT")
             .unwrap_or_else(|_| "auto".to_string())
             .to_ascii_lowercase()
@@ -203,18 +196,36 @@ pub fn add_model_prefix(prefix: &str, model: &str) -> String {
     }
 }
 
-fn env_usize(name: &str, default: usize) -> usize {
-    env::var(name)
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(default)
+fn env_bool(name: &str, default: bool) -> Result<bool> {
+    match env::var(name) {
+        Ok(value) => match value.trim().to_ascii_lowercase().as_str() {
+            "1" | "true" | "yes" | "on" => Ok(true),
+            "0" | "false" | "no" | "off" => Ok(false),
+            other => bail!("invalid {name}: {other:?} (expected a boolean)"),
+        },
+        Err(env::VarError::NotPresent) => Ok(default),
+        Err(error) => Err(error).with_context(|| format!("cannot read {name}")),
+    }
 }
 
-fn env_u64(name: &str, default: u64) -> u64 {
-    env::var(name)
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(default)
+fn env_usize(name: &str, default: usize) -> Result<usize> {
+    match env::var(name) {
+        Ok(value) => value.trim().parse::<usize>().with_context(|| {
+            format!("invalid {name}: {value:?} (expected a non-negative integer)")
+        }),
+        Err(env::VarError::NotPresent) => Ok(default),
+        Err(error) => Err(error).with_context(|| format!("cannot read {name}")),
+    }
+}
+
+fn env_u64(name: &str, default: u64) -> Result<u64> {
+    match env::var(name) {
+        Ok(value) => value.trim().parse::<u64>().with_context(|| {
+            format!("invalid {name}: {value:?} (expected a non-negative integer)")
+        }),
+        Err(env::VarError::NotPresent) => Ok(default),
+        Err(error) => Err(error).with_context(|| format!("cannot read {name}")),
+    }
 }
 
 pub fn load_tasks(path: &Path) -> Result<Vec<MathTask>> {
@@ -256,14 +267,15 @@ pub fn load_tasks(path: &Path) -> Result<Vec<MathTask>> {
     Ok(tasks)
 }
 
-fn load_lines(path: &Path) -> Vec<String> {
-    fs::read_to_string(path)
-        .unwrap_or_default()
+fn load_lines(path: &Path) -> Result<Vec<String>> {
+    let raw = fs::read_to_string(path)
+        .with_context(|| format!("cannot read line file {}", path.display()))?;
+    Ok(raw
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
         .map(ToOwned::to_owned)
-        .collect()
+        .collect())
 }
 
 #[cfg(test)]
@@ -302,5 +314,17 @@ mod tests {
         assert_eq!(strip_model_prefix("vendor/", "foo"), "foo");
         assert_eq!(add_model_prefix("vendor/", "foo"), "vendor/foo");
         assert_eq!(add_model_prefix("vendor/", "vendor/foo"), "vendor/foo");
+    }
+
+    #[test]
+    fn missing_line_file_is_an_error() {
+        assert!(load_lines(Path::new("/nonexistent/upstream-verifier-cohort.txt")).is_err());
+    }
+
+    #[test]
+    fn canonical_math_tasks_load() {
+        let tasks = load_tasks(Path::new("tasks/reference_math.json")).unwrap();
+        assert!(!tasks.is_empty());
+        assert!(tasks.iter().all(|task| task.answer_sha256.len() == 64));
     }
 }

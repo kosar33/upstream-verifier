@@ -201,8 +201,28 @@ pub fn write_site(
             text.push_str(&serde_json::to_string(event)?);
             text.push('\n');
         }
-        fs::write(v1.join("history").join(format!("{month}.jsonl")), text)
-            .with_context(|| format!("cannot write history month {month}"))?;
+        write_atomic(
+            &v1.join("history").join(format!("{month}.jsonl")),
+            text.as_bytes(),
+        )
+        .with_context(|| format!("cannot write history month {month}"))?;
+    }
+    for entry in fs::read_dir(v1.join("history"))
+        .with_context(|| format!("cannot read {}", v1.join("history").display()))?
+    {
+        let entry = entry?;
+        let path = entry.path();
+        let Some(month) = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_suffix(".jsonl"))
+        else {
+            continue;
+        };
+        if !history.contains_key(month) {
+            fs::remove_file(&path)
+                .with_context(|| format!("cannot remove stale history month {}", path.display()))?;
+        }
     }
     Ok(())
 }
@@ -215,7 +235,17 @@ pub fn write_providers(out_dir: &Path, providers: &ProvidersDoc) -> Result<()> {
 
 fn write_compact<T: serde::Serialize>(path: &Path, value: &T) -> Result<()> {
     let bytes = serde_json::to_vec(value)?;
-    fs::write(path, bytes).with_context(|| format!("cannot write {}", path.display()))
+    write_atomic(path, &bytes)
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .with_context(|| format!("invalid output path {}", path.display()))?;
+    let temp = path.with_file_name(format!(".{file_name}.tmp"));
+    fs::write(&temp, bytes).with_context(|| format!("cannot write {}", temp.display()))?;
+    fs::rename(&temp, path).with_context(|| format!("cannot replace {}", path.display()))
 }
 
 #[cfg(test)]
@@ -357,6 +387,55 @@ mod tests {
         assert!(load_providers_from_dir(&root).unwrap().providers.is_empty());
         fs::write(root.join("v1/providers.json"), b"not-json").unwrap();
         assert!(load_providers_from_dir(&root).is_err());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn write_site_replaces_files_atomically_and_removes_stale_months() {
+        let root = std::env::temp_dir().join(format!(
+            "upstream-verifier-write-site-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let event = |ts: &str| HistoryEvent {
+            ts: ts.to_string(),
+            kind: "api_status".to_string(),
+            model: None,
+            status: None,
+            detail: None,
+            id: None,
+        };
+        let mut history = BTreeMap::new();
+        history.insert("2026-01".to_string(), vec![event("2026-01-01T00:00:00Z")]);
+        write_site(
+            &root,
+            &StatusDoc::default(),
+            &ModelsDoc::default(),
+            &DeepDoc::default(),
+            &history,
+        )
+        .unwrap();
+        assert!(root.join("v1/history/2026-01.jsonl").exists());
+
+        let mut history = BTreeMap::new();
+        history.insert("2026-02".to_string(), vec![event("2026-02-01T00:00:00Z")]);
+        write_site(
+            &root,
+            &StatusDoc::default(),
+            &ModelsDoc::default(),
+            &DeepDoc::default(),
+            &history,
+        )
+        .unwrap();
+        assert!(!root.join("v1/history/2026-01.jsonl").exists());
+        assert!(root.join("v1/history/2026-02.jsonl").exists());
+        assert!(fs::read_dir(root.join("v1")).unwrap().all(|entry| {
+            !entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".tmp")
+        }));
         let _ = fs::remove_dir_all(&root);
     }
 }

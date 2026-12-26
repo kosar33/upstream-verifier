@@ -23,8 +23,9 @@ fn main() {
     println!("cargo:rerun-if-changed=asm/fnv1a64.S");
 
     let target_arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
-    if target_arch != "x86_64" {
-        println!("cargo:warning=assembly checksum is x86_64 only; using the Rust fallback");
+    let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    if target_arch != "x86_64" || target_os != "linux" {
+        println!("cargo:warning=assembly checksum is x86_64-linux only; using the Rust fallback");
         return;
     }
 
