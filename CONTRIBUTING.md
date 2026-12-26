@@ -20,7 +20,9 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 1. Open an issue or discussion before a large change so the scope is clear.
 2. Keep the public contract in `v1/` backward compatible; add fields instead
    of renaming them.
-3. Run `cargo test --locked` and `cargo build --release --locked`.
+3. Run the checks listed in [RELEASE.md](RELEASE.md) before opening a pull
+   request; at minimum `cargo fmt --check`, `cargo clippy --all-targets --locked
+   -- -D warnings`, `cargo test --locked`, and `cargo test --release --locked`.
 4. [CLA.md](CLA.md) is currently only a legal template, not an active
    agreement. Until it is reviewed and an explicit signature process is
    announced, do not submit external code or data for inclusion. Do not submit

@@ -243,6 +243,7 @@ curl -fsS "$BASE/v1/models.json" | jq '.models | to_entries[] | select(.value.st
 | `VERIFIER_LMFPD_TIMEOUT_SECS` | `120` | 单次 LMFPD 请求超时 |
 | `VERIFIER_LMFPD_PARALLEL` | `1` | LMFPD 样本并行数（限制为 1..3） |
 | `VERIFIER_UPSTREAM_TRANSPORT` | `auto` | 优先使用 `responses` 或 `chat_completions`；`auto` 先使用 responses |
+| `VERIFIER_HISTORY_RETENTION_MONTHS` | `24` | 保留最近多少个月的历史；`0` 保留全部月份 |
 | `PROVIDER_DEFAULT` | `true` | 是否将根 `v1/` 文档写为默认提供商；工作流为默认提供商设置 |
 | `MODEL_ID_PREFIX` | 空 | 可选的上游模型 id 前缀：发布时去掉，请求上游时加回；工作流按提供商设置 |
 | `LMFPD_DATA_DIR` | 未设置 | 用于离线开发的本地 LMFPD 参考数据目录 |
@@ -309,6 +310,7 @@ export UPSTREAM_API_KEY='...'
 - 发布作业通过 `pages-publish` 并发组在所有通道间串行化部署。
 - `deep` 在一次运行中覆盖最近一次 fast 可用性探针为 `ok` 的所有模型以及新模型；作业超时为 350 分钟，因此大型提供商可能需要数小时。
 - 提供商页面由同一个静态仪表板和各自的 `providers/<id>/v1/` 数据生成；根 `v1/` 继续作为默认提供商。
+- 历史会裁剪到最近 `VERIFIER_HISTORY_RETENTION_MONTHS` 个月（默认 24；`0` 保留全部）。当前月份始终保留。
 - 公开数据是从外部收集的证据，不是对模型内部实现的保证。
 - 每 15 分钟执行一次完整可用性扫描仍可能遇到上游速率限制。在把模型结果视为最新之前，请检查 `status.availability.complete`、`coverage`、`stop_reason` 以及每个模型的 `last_availability.at`。
 
@@ -338,3 +340,5 @@ Enterprise/CRA 只是未来选项，目前没有承诺已具备相应服务能�
 AGPL-3.0-only 头；第三方许可证文本和 CC BY-NC-SA 题目文本不重新许可。
 
 有意不带头部的生成文件/第三方文件列表见 [AUTHORS.md](AUTHORS.md)。
+
+发布说明见 [CHANGELOG.md](CHANGELOG.md)，发布检查清单见 [RELEASE.md](RELEASE.md)。

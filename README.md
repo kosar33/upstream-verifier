@@ -249,6 +249,7 @@ Optional environment variables:
 | `VERIFIER_LMFPD_TIMEOUT_SECS` | `120` | LMFPD per-request timeout |
 | `VERIFIER_LMFPD_PARALLEL` | `1` | LMFPD parallel samples (clamped to 1..3) |
 | `VERIFIER_UPSTREAM_TRANSPORT` | `auto` | prefer `responses` or `chat_completions`; `auto` uses responses first |
+| `VERIFIER_HISTORY_RETENTION_MONTHS` | `24` | keep this many recent history months; `0` keeps all months |
 | `PROVIDER_DEFAULT` | `true` | whether this run writes the root `v1/` documents as the default provider; the workflow sets it per provider |
 | `MODEL_ID_PREFIX` | empty | optional upstream model-id prefix: stripped from published ids and re-added on upstream calls; workflows set it per provider |
 | `LMFPD_DATA_DIR` | unset | local LMFPD reference directory for offline development |
@@ -315,6 +316,7 @@ Never commit `.env` files or real credentials. The build output, local partial a
 - The publish job serializes deploys with a `pages-publish` concurrency group across all lanes.
 - `deep` covers every model whose latest fast availability probe is `ok`, plus new models, in one run; its job timeout is 350 minutes, so a large provider can take hours.
 - Provider pages are generated from the same static dashboard and their own `providers/<id>/v1/` data; the root `v1/` remains the default provider.
+- History is pruned to the most recent `VERIFIER_HISTORY_RETENTION_MONTHS` months (default 24; `0` keeps all). The current month is always kept.
 - The public data is evidence collected from the outside; it is not a guarantee about a model's internal implementation.
 - A full availability sweep every 15 minutes can still hit an upstream rate limit. Check `status.availability.complete`, `coverage`, `stop_reason`, and each model's `last_availability.at` before treating a model result as fresh.
 
@@ -348,3 +350,6 @@ CC BY-NC-SA task text are not relicensed.
 
 See [AUTHORS.md](AUTHORS.md) for the list of generated/third-party files that
 intentionally do not carry the header.
+
+Release notes are in [CHANGELOG.md](CHANGELOG.md); the release checklist is in
+[RELEASE.md](RELEASE.md).
