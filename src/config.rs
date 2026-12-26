@@ -301,9 +301,6 @@ mod tests {
         assert_eq!(strip_model_prefix("vendor/", "vendor/foo"), "foo");
         assert_eq!(strip_model_prefix("vendor/", "foo"), "foo");
         assert_eq!(add_model_prefix("vendor/", "foo"), "vendor/foo");
-        assert_eq!(
-            add_model_prefix("vendor/", "vendor/foo"),
-            "vendor/foo"
-        );
+        assert_eq!(add_model_prefix("vendor/", "vendor/foo"), "vendor/foo");
     }
 }

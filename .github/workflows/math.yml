@@ -76,7 +76,7 @@ jobs:
           UPSTREAM_BASE_URL: ${{ matrix.provider == 1 && secrets.UPSTREAM_BASE_URL || matrix.provider == 2 && secrets.PROVIDER_2_BASE_URL || secrets.PROVIDER_3_BASE_URL }}
           UPSTREAM_API_KEY: ${{ matrix.provider == 1 && secrets.UPSTREAM_API_KEY || matrix.provider == 2 && secrets.PROVIDER_2_API_KEY || secrets.PROVIDER_3_API_KEY }}
           PROVIDER_DEFAULT: ${{ matrix.provider == 1 && 'true' || 'false' }}
-          MODEL_ID_PREFIX: ${{ matrix.provider == 3 && 'vendor/' || '' }}
+          MODEL_ID_PREFIX: ${{ matrix.provider == 3 && secrets.PROVIDER_3_MODEL_PREFIX || '' }}
           PUBLIC_SITE_URL: ${{ vars.PUBLIC_SITE_URL }}
           VERIFIER_REQUEST_TIMEOUT_SECS: "300"
           MATH_KIND: ${{ steps.select.outputs.kind }}
@@ -125,13 +125,17 @@ jobs:
       - name: Merge into published site data
         env:
           PUBLIC_SITE_URL: ${{ vars.PUBLIC_SITE_URL }}
+          PROVIDER_3_MODEL_PREFIX: ${{ secrets.PROVIDER_3_MODEL_PREFIX }}
         run: |
           test -n "$PUBLIC_SITE_URL" || { echo "PUBLIC_SITE_URL repository variable is required" >&2; exit 1; }
           chmod +x bin/upstream-verifier
           for partial in partials/partial-math-*; do
             test -d "$partial" || continue
             case "$partial" in
-              *-3) MODEL_ID_PREFIX=vendor/ ./bin/upstream-verifier merge --partial-dir "$partial" --out-dir site --site-url "$PUBLIC_SITE_URL" ;;
+              *-3)
+                test -n "$PROVIDER_3_MODEL_PREFIX" || { echo "PROVIDER_3_MODEL_PREFIX is required" >&2; exit 1; }
+                MODEL_ID_PREFIX="$PROVIDER_3_MODEL_PREFIX" ./bin/upstream-verifier merge --partial-dir "$partial" --out-dir site --site-url "$PUBLIC_SITE_URL"
+                ;;
               *) env -u MODEL_ID_PREFIX ./bin/upstream-verifier merge --partial-dir "$partial" --out-dir site --site-url "$PUBLIC_SITE_URL" ;;
             esac
           done

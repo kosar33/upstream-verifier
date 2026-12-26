@@ -64,11 +64,13 @@ jobs:
           PROVIDER_2_API_KEY: ${{ secrets.PROVIDER_2_API_KEY }}
           PROVIDER_3_BASE_URL: ${{ secrets.PROVIDER_3_BASE_URL }}
           PROVIDER_3_API_KEY: ${{ secrets.PROVIDER_3_API_KEY }}
+          PROVIDER_3_MODEL_PREFIX: ${{ secrets.PROVIDER_3_MODEL_PREFIX }}
           VERIFIER_REQUEST_TIMEOUT_SECS: "25"
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -uo pipefail
+          test -n "${PROVIDER_3_MODEL_PREFIX:-}" || { echo "PROVIDER_3_MODEL_PREFIX is required" >&2; exit 1; }
           start=$(date +%s)
           loop_seconds=20100
           while true; do
@@ -87,7 +89,7 @@ jobs:
               default="false"
               if [ "$n" = "1" ]; then default="true"; fi
               prefix=""
-              if [ "$n" = "3" ]; then prefix="vendor/"; fi
+              if [ "$n" = "3" ]; then prefix="$PROVIDER_3_MODEL_PREFIX"; fi
               out="partials/partial-fast-$n"
               mkdir -p "$out"
               env -u GITHUB_TOKEN -u GH_TOKEN \

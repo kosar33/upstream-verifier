@@ -76,12 +76,16 @@ jobs:
       - name: Merge into published site data
         env:
           PUBLIC_SITE_URL: ${{ vars.PUBLIC_SITE_URL }}
+          PROVIDER_3_MODEL_PREFIX: ${{ secrets.PROVIDER_3_MODEL_PREFIX }}
         run: |
           test -n "$PUBLIC_SITE_URL" || { echo "PUBLIC_SITE_URL repository variable is required" >&2; exit 1; }
           for partial in partials/partial-fast-*; do
             test -d "$partial" || continue
             case "$partial" in
-              *-3) MODEL_ID_PREFIX=vendor/ ./target/release/upstream-verifier merge --partial-dir "$partial" --out-dir site --site-url "$PUBLIC_SITE_URL" ;;
+              *-3)
+                test -n "$PROVIDER_3_MODEL_PREFIX" || { echo "PROVIDER_3_MODEL_PREFIX is required" >&2; exit 1; }
+                MODEL_ID_PREFIX="$PROVIDER_3_MODEL_PREFIX" ./target/release/upstream-verifier merge --partial-dir "$partial" --out-dir site --site-url "$PUBLIC_SITE_URL"
+                ;;
               *) env -u MODEL_ID_PREFIX ./target/release/upstream-verifier merge --partial-dir "$partial" --out-dir site --site-url "$PUBLIC_SITE_URL" ;;
             esac
           done
