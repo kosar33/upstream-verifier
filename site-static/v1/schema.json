@@ -328,7 +328,7 @@
             "properties": {
               "name": { "type": "string" },
               "base_name": { "type": "string" },
-              "score": { "type": "integer", "minimum": 0, "maximum": 100 },
+              "score": { "type": "number", "minimum": 0, "maximum": 100 },
               "slug": { "type": ["string", "null"] }
             }
           }

@@ -23,6 +23,8 @@
 .env.*
 *.log
 *.partial.json
+__pycache__/
+*.pyc
 .DS_Store
 .idea/
 .vscode/
