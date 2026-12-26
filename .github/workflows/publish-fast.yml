@@ -15,7 +15,7 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # =====================================================================================================================
 
-name: publish-local
+name: publish-fast
 
 on:
   workflow_dispatch:
@@ -23,7 +23,7 @@ on:
       partial_ref:
         description: Branch containing partials/partial-fast-*
         required: true
-        default: local-partials
+        default: fast-partials
 
 permissions:
   contents: read
@@ -46,12 +46,26 @@ jobs:
         with:
           fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
-      - name: Fetch local partials
+      - name: Fetch fast partials
         run: |
           git fetch origin "${{ inputs.partial_ref }}"
           git checkout FETCH_HEAD -- partials
+      - name: Restore verifier binary
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: target/release/upstream-verifier
+          key: verifier-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'src/**', 'build.rs', 'assets/**') }}
+          restore-keys: verifier-${{ runner.os }}-
       - name: Build verifier
+        if: steps.cache.outputs.cache-hit != 'true'
         run: cargo build --release --locked
+      - name: Save verifier binary
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: target/release/upstream-verifier
+          key: verifier-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'src/**', 'build.rs', 'assets/**') }}
       - name: Merge into published site data
         env:
           PUBLIC_SITE_URL: ${{ vars.PUBLIC_SITE_URL }}

@@ -19,7 +19,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 [English](README.md) | [Русский](README.ru.md) | 中文
 
-一个用于多个外部模型 API 的小型 Rust + x86-64 汇编验证器。它通过本地 15 分钟定时器运行 `fast` 通道，并通过 GitHub Actions 计划运行更深入的检查，然后通过 GitHub Pages 发布紧凑、机器可读的证据。
+一个用于多个外部模型 API 的小型 Rust + x86-64 汇编验证器。它通过 GitHub Actions 定时器（带缓存二进制的长时间循环作业）运行 `fast` 通道，并通过 GitHub Actions 计划运行更深入的检查，然后通过 GitHub Pages 发布紧凑、机器可读的证据。
 
 验证器回答五个独立问题：
 
@@ -103,7 +103,7 @@ flowchart TB
 
 | 通道 | 频率 | 工作 | 分片 |
 | --- | --- | --- | --- |
-| `fast` | 每 15 分钟（本地定时器） | API 健康 + 清单 + 为当前清单中的每个模型执行一次低成本可用性探针 | 不分片：每次运行都尝试覆盖完整清单 |
+| `fast` | 每 15 分钟（GitHub Actions 循环） | API 健康 + 清单 + 为当前清单中的每个模型执行一次低成本可用性探针 | 不分片：每次运行都尝试覆盖完整清单 |
 | `deep` | 每 6 小时 | 对所有当前可工作的模型执行 LMFPD（3 个样本）+ 图像接受；新模型获得全部普通数学题 | 不分片：每次运行覆盖所有当前可工作的模型 |
 | `math` | 每天 03:17 UTC | 一个模型分片（最多 12 个）的一道轮换普通参考题 | 完整周期覆盖每一对题目/模型 |
 | `heavy` | 每周日 04:43 UTC | 配置队列和新模型的一道 heavy 参考题 | 不分片 |
@@ -299,7 +299,7 @@ export UPSTREAM_API_KEY='...'
 ## 限制与运维说明
 
 - GitHub Actions `schedule` 是尽力而为：运行可能延迟或丢弃，计划工作流只能从默认分支运行。
-- `fast` 通道由本地 15 分钟定时器驱动；`publish-local.yml` 从 `local-partials` 分支发布其 partial 结果。`deep`、`math` 和 `heavy` 仍使用 GitHub Actions 计划。
+- `fast` 通道在长时间运行的 GitHub Actions 循环作业中执行；二进制从 Actions 缓存恢复，`publish-fast.yml` 从 `fast-partials` 分支发布 partial 结果。`deep`、`math` 和 `heavy` 仍使用 GitHub Actions 计划。
 - 新建仓库或工作流可能需要时间才能注册第一次计划运行；可使用 `workflow_dispatch` 立即触发。
 - 公开仓库中的计划工作流在 60 天无活动后可能被禁用。
 - 一个作业上限为 6 小时；这里每个工作流都有自己更短的超时。

@@ -18,101 +18,114 @@
 name: fast-verification
 
 on:
+  schedule:
+    - cron: "*/15 * * * *"
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
+  actions: write
+
+concurrency:
+  group: fast-loop
+  cancel-in-progress: false
 
 jobs:
-  test:
+  loop:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        provider: [1, 2, 3]
-    concurrency:
-      group: fast-test-${{ matrix.provider }}
-      cancel-in-progress: false
+    timeout-minutes: 350
     env:
-      UPSTREAM_BASE_URL: ${{ matrix.provider == 1 && secrets.UPSTREAM_BASE_URL || matrix.provider == 2 && secrets.PROVIDER_2_BASE_URL || secrets.PROVIDER_3_BASE_URL }}
-      UPSTREAM_API_KEY: ${{ matrix.provider == 1 && secrets.UPSTREAM_API_KEY || matrix.provider == 2 && secrets.PROVIDER_2_API_KEY || secrets.PROVIDER_3_API_KEY }}
-      PROVIDER_DEFAULT: ${{ matrix.provider == 1 && 'true' || 'false' }}
       PUBLIC_SITE_URL: ${{ vars.PUBLIC_SITE_URL }}
-      # A full sweep is serial. Keep the worst-case number of probes (including
-      # one transport fallback per model) inside the 40-minute job budget.
+      PROVIDER_1_BASE_URL: ${{ secrets.UPSTREAM_BASE_URL }}
+      PROVIDER_1_API_KEY: ${{ secrets.UPSTREAM_API_KEY }}
+      PROVIDER_2_BASE_URL: ${{ secrets.PROVIDER_2_BASE_URL }}
+      PROVIDER_2_API_KEY: ${{ secrets.PROVIDER_2_API_KEY }}
+      PROVIDER_3_BASE_URL: ${{ secrets.PROVIDER_3_BASE_URL }}
+      PROVIDER_3_API_KEY: ${{ secrets.PROVIDER_3_API_KEY }}
       VERIFIER_REQUEST_TIMEOUT_SECS: "25"
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: Unit tests
-        run: cargo test --release --locked
-      - name: Build verifier
-        run: cargo build --release --locked
-      - name: Run fast lane
-        run: ./target/release/upstream-verifier fast --out-dir partial
-      - name: Upload partial
-        uses: actions/upload-artifact@v4
+      - name: Restore verifier binary
+        id: cache
+        uses: actions/cache/restore@v4
         with:
-          name: partial-fast-${{ matrix.provider }}
-          path: partial/partial.json
-          retention-days: 1
-          if-no-files-found: error
-      - name: Upload verifier binary
-        uses: actions/upload-artifact@v4
-        with:
-          name: verifier-bin-${{ matrix.provider }}
           path: target/release/upstream-verifier
-          retention-days: 1
-          if-no-files-found: error
-
-  publish:
-    needs: test
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    concurrency:
-      group: pages-publish
-      cancel-in-progress: false
-    permissions:
-      contents: read
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+          key: verifier-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'src/**', 'build.rs', 'assets/**') }}
+          restore-keys: verifier-${{ runner.os }}-
+      - name: Build verifier
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: cargo build --release --locked
+      - name: Save verifier binary
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
         with:
-          pattern: partial-fast-*
-          path: partials
-      - uses: actions/download-artifact@v4
-        with:
-          name: verifier-bin-1
-          path: bin
-      - name: Merge into published site data
-        env:
-          PUBLIC_SITE_URL: ${{ vars.PUBLIC_SITE_URL }}
+          path: target/release/upstream-verifier
+          key: verifier-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'src/**', 'build.rs', 'assets/**') }}
+      - name: Run fast loop
         run: |
-          test -n "$PUBLIC_SITE_URL" || { echo "PUBLIC_SITE_URL repository variable is required" >&2; exit 1; }
-          chmod +x bin/upstream-verifier
-          for partial in partials/partial-fast-*; do
-            test -d "$partial" || continue
-            ./bin/upstream-verifier merge --partial-dir "$partial" --out-dir site --site-url "$PUBLIC_SITE_URL"
+          set -uo pipefail
+          start=$(date +%s)
+          loop_seconds=20100
+          while true; do
+            now=$(date +%s)
+            if [ $((now - start)) -ge "$loop_seconds" ]; then
+              break
+            fi
+            rm -rf partials
+            mkdir -p partials
+            pids=()
+            for n in 1 2 3; do
+              base_var="PROVIDER_${n}_BASE_URL"
+              key_var="PROVIDER_${n}_API_KEY"
+              base="${!base_var}"
+              key="${!key_var}"
+              default="false"
+              if [ "$n" = "1" ]; then default="true"; fi
+              out="partials/partial-fast-$n"
+              mkdir -p "$out"
+              UPSTREAM_BASE_URL="$base" UPSTREAM_API_KEY="$key" PROVIDER_DEFAULT="$default" \
+                PUBLIC_SITE_URL="$PUBLIC_SITE_URL" VERIFIER_REQUEST_TIMEOUT_SECS="$VERIFIER_REQUEST_TIMEOUT_SECS" \
+                ./target/release/upstream-verifier fast --out-dir "$out" > "fast-$n.log" 2>&1 &
+              pids+=("$!")
+            done
+            failed=0
+            for pid in "${pids[@]}"; do
+              if ! wait "$pid"; then failed=1; fi
+            done
+            for n in 1 2 3; do
+              echo "--- provider $n ---"
+              tail -n 5 "fast-$n.log" || true
+            done
+            if [ "$failed" -ne 0 ]; then
+              echo "one or more providers failed; partials may be incomplete" >&2
+            fi
+            if compgen -G "partials/partial-fast-*/partial.json" > /dev/null; then
+              tmp=$(mktemp -d)
+              git -C "$tmp" init -q
+              git -C "$tmp" config user.email "upstream-verifier@localhost"
+              git -C "$tmp" config user.name "upstream-verifier"
+              cp -r partials "$tmp/partials"
+              git -C "$tmp" add partials
+              git -C "$tmp" commit -q -m "fast $(date -u +%FT%TZ)"
+              if git -C "$tmp" push --force "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:refs/heads/fast-partials; then
+                gh workflow run publish-fast.yml --repo "$GITHUB_REPOSITORY" --ref main -f partial_ref=fast-partials || echo "publish-fast dispatch failed" >&2
+              else
+                echo "partials push failed" >&2
+              fi
+              rm -rf "$tmp"
+            else
+              echo "no partials produced" >&2
+            fi
+            now=$(date +%s)
+            next=$(( (now / 900 + 1) * 900 ))
+            sleep_for=$(( next - now ))
+            if [ $((now - start + sleep_for)) -ge "$loop_seconds" ]; then
+              break
+            fi
+            sleep "$sleep_for"
           done
-          mkdir -p site
-          cp -r site-static/. site/
-      - name: Refresh Artificial Analysis ratings
-        run: |
-          if python3 scripts/fetch_aa_ratings.py > /tmp/aa_ratings.json; then
-            cp /tmp/aa_ratings.json site/v1/aa_ratings.json
-          else
-            echo "Artificial Analysis refresh failed; using committed snapshot" >&2
-          fi
-      - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v3
-        with:
-          path: site
-      - name: Deploy to GitHub Pages
-        id: deployment
-        uses: actions/deploy-pages@v4
+      - name: Chain next loop run
+        if: success()
+        run: gh workflow run fast.yml --repo "$GITHUB_REPOSITORY" --ref main

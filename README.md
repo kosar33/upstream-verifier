@@ -19,7 +19,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 English | [Русский](README.ru.md) | [中文](README.zh-CN.md)
 
-A small Rust + x86-64 assembly verifier for external model APIs. It runs the `fast` lane on a 15-minute local timer and deeper checks on GitHub Actions schedules, and publishes compact, machine-readable evidence through GitHub Pages.
+A small Rust + x86-64 assembly verifier for external model APIs. It runs the `fast` lane on a GitHub Actions loop timer with a cached binary and deeper checks on GitHub Actions schedules, and publishes compact, machine-readable evidence through GitHub Pages.
 
 The verifier answers five separate questions:
 
@@ -109,7 +109,7 @@ flowchart TB
 
 | Lane | Cadence | Work | Sharding |
 | --- | --- | --- | --- |
-| `fast` | every 15 minutes (local timer) | API health + inventory + one cheap availability probe for every currently listed model | none: every run attempts a full sweep |
+| `fast` | every 15 minutes (GitHub Actions loop) | API health + inventory + one cheap availability probe for every currently listed model | none: every run attempts a full sweep |
 | `deep` | every 6 hours | LMFPD (3 samples) + image acceptance for every currently working model; new models get the full normal math suite | none: every run covers all currently working models |
 | `math` | daily at 03:17 UTC | one rotating normal reference task for one model shard (up to 12 models) | full cycle covers every task/model pair |
 | `heavy` | weekly, Sunday 04:43 UTC | one heavy reference task for the configured cohort and new models | no shard |
@@ -305,7 +305,7 @@ Never commit `.env` files or real credentials. The build output, local partial a
 ## Limits and operational notes
 
 - GitHub Actions `schedule` is best effort: runs can be delayed or dropped, and scheduled workflows run only from the default branch.
-- The `fast` lane is driven by a local 15-minute timer; `publish-local.yml` publishes its partials from the `local-partials` branch. `deep`, `math`, and `heavy` still use GitHub Actions schedules.
+- The `fast` lane runs in a long-lived GitHub Actions loop job; the binary is restored from the Actions cache, and `publish-fast.yml` publishes partials from the `fast-partials` branch. `deep`, `math`, and `heavy` still use GitHub Actions schedules.
 - A newly created repository or workflow can take time to register its first scheduled run; use `workflow_dispatch` to trigger one immediately.
 - A scheduled workflow in a public repository can be disabled after 60 days without repository activity.
 - A job is capped at 6 hours; each workflow job here has its own shorter timeout.
