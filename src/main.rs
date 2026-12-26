@@ -846,15 +846,28 @@ fn write_provider_page(out_dir: &PathBuf, provider_key: &str) -> Result<()> {
     if !is_valid_provider_id(provider_key) {
         anyhow::bail!("invalid provider_id for provider page: {provider_key:?}");
     }
-    let source = PathBuf::from("site-static/index.html");
-    if !source.exists() {
-        return Ok(());
-    }
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("site-static/index.html");
+    let template = fs::read_to_string(&source)
+        .with_context(|| format!("cannot read provider page template {}", source.display()))?;
+    let html = template
+        .replace(
+            "<title>upstream-verifier</title>",
+            &format!("<title>upstream-verifier · provider {provider_key}</title>"),
+        )
+        .replace(
+            "href=\"v1/providers.json\"",
+            "href=\"../../v1/providers.json\"",
+        )
+        .replace("href=\"v1/schema.json\"", "href=\"../../v1/schema.json\"")
+        .replace(
+            "<h1>upstream-verifier</h1>",
+            "<h1>upstream-verifier</h1>\n  <p class=\"small\"><a href=\"../../\">← All providers</a></p>",
+        );
     let target_dir = out_dir.join("providers").join(provider_key);
     fs::create_dir_all(&target_dir)
         .with_context(|| format!("cannot create {}", target_dir.display()))?;
-    fs::copy(&source, target_dir.join("index.html"))
-        .with_context(|| format!("cannot copy provider page for {provider_key}"))?;
+    fs::write(target_dir.join("index.html"), html)
+        .with_context(|| format!("cannot write provider page for {provider_key}"))?;
     Ok(())
 }
 
@@ -1056,6 +1069,22 @@ mod tests {
         ));
         let error = write_provider_page(&out, "../../pwn").unwrap_err();
         assert!(error.to_string().contains("invalid provider_id"));
+        let _ = fs::remove_dir_all(&out);
+    }
+
+    #[test]
+    fn provider_page_rewrites_root_links_and_adds_back_link() {
+        let out = std::env::temp_dir().join(format!(
+            "upstream-verifier-provider-page-links-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&out);
+        write_provider_page(&out, "abcdef0123456789").unwrap();
+        let html = fs::read_to_string(out.join("providers/abcdef0123456789/index.html")).unwrap();
+        assert!(html.contains("href=\"../../v1/providers.json\""));
+        assert!(html.contains("href=\"../../v1/schema.json\""));
+        assert!(html.contains("All providers"));
+        assert!(!html.contains("href=\"v1/schema.json\""));
         let _ = fs::remove_dir_all(&out);
     }
 
