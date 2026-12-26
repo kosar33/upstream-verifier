@@ -43,6 +43,7 @@ jobs:
       PROVIDER_3_BASE_URL: ${{ secrets.PROVIDER_3_BASE_URL }}
       PROVIDER_3_API_KEY: ${{ secrets.PROVIDER_3_API_KEY }}
       VERIFIER_REQUEST_TIMEOUT_SECS: "25"
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v4
