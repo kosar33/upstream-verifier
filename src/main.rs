@@ -174,11 +174,6 @@ fn run_fast(out_dir: &PathBuf, site_url_override: Option<String>) -> Result<()> 
         duration_ms: 0,
         provider_id: Some(provider_key),
         provider_default: cfg.provider_default,
-        model_prefix: if cfg.model_prefix.is_empty() {
-            None
-        } else {
-            Some(cfg.model_prefix.clone())
-        },
         api: None,
         inventory: None,
         availability: AvailabilityState::default(),
@@ -348,11 +343,6 @@ fn run_deep(
         duration_ms: 0,
         provider_id: Some(provider_key),
         provider_default: cfg.provider_default,
-        model_prefix: if cfg.model_prefix.is_empty() {
-            None
-        } else {
-            Some(cfg.model_prefix.clone())
-        },
         api: None,
         inventory: None,
         availability: AvailabilityState::default(),
@@ -525,11 +515,6 @@ fn run_math(
         duration_ms: 0,
         provider_id: Some(provider_key),
         provider_default: cfg.provider_default,
-        model_prefix: if cfg.model_prefix.is_empty() {
-            None
-        } else {
-            Some(cfg.model_prefix.clone())
-        },
         api: None,
         inventory: None,
         availability: AvailabilityState::default(),
@@ -671,6 +656,19 @@ fn run_merge(
     out_dir: &PathBuf,
     site_url_override: Option<String>,
 ) -> Result<()> {
+    let model_prefix = env::var("MODEL_ID_PREFIX")
+        .ok()
+        .map(|prefix| normalize_model_prefix(&prefix))
+        .unwrap_or_default();
+    run_merge_with_prefix(partial_dir, out_dir, site_url_override, &model_prefix)
+}
+
+fn run_merge_with_prefix(
+    partial_dir: &PathBuf,
+    out_dir: &PathBuf,
+    site_url_override: Option<String>,
+    model_prefix: &str,
+) -> Result<()> {
     let site_url = site_url_override
         .or_else(|| env::var("PUBLIC_SITE_URL").ok())
         .or_else(|| env::var("SITE_URL").ok())
@@ -686,17 +684,11 @@ fn run_merge(
     if !is_valid_provider_id(&provider_key) {
         anyhow::bail!("invalid provider_id in partial.json: {provider_key:?}");
     }
-    let model_prefix = partial
-        .model_prefix
-        .clone()
-        .or_else(|| env::var("MODEL_ID_PREFIX").ok())
-        .map(|prefix| normalize_model_prefix(&prefix))
-        .unwrap_or_default();
-    normalize_partial(&mut partial, &model_prefix);
+    normalize_partial(&mut partial, model_prefix);
     let provider_default = partial.provider_default;
     let mut snapshot =
         load_site_for_provider(site_url.as_deref(), Some(&provider_key), provider_default);
-    normalize_site_snapshot(&mut snapshot, &model_prefix);
+    normalize_site_snapshot(&mut snapshot, model_prefix);
     let result = merge_partial(snapshot, &partial);
     let provider_dir = out_dir.join("providers").join(&provider_key);
     write_site(
@@ -1106,10 +1098,10 @@ mod tests {
         fs::create_dir_all(&partial_dir).unwrap();
         fs::write(
             partial_dir.join("partial.json"),
-            r#"{"lane":"fast","started_at":"2026-12-25T00:00:00Z","finished_at":"2026-12-25T00:00:01Z","duration_ms":1000,"provider_id":"abcdef0123456789","provider_default":false,"model_prefix":"vendor/","inventory":["vendor/foo"],"probes":[{"model":"vendor/foo","at":"2026-12-25T00:00:00Z","ok":true,"correct":true,"http":200,"ms":10,"kind":null,"transport":"responses","problem":null,"expected":null,"answer":null}]}"#,
+            r#"{"lane":"fast","started_at":"2026-12-25T00:00:00Z","finished_at":"2026-12-25T00:00:01Z","duration_ms":1000,"provider_id":"abcdef0123456789","provider_default":false,"inventory":["vendor/foo"],"probes":[{"model":"vendor/foo","at":"2026-12-25T00:00:00Z","ok":true,"correct":true,"http":200,"ms":10,"kind":null,"transport":"responses","problem":null,"expected":null,"answer":null}]}"#,
         )
         .unwrap();
-        run_merge(&partial_dir, &out_dir, None).unwrap();
+        run_merge_with_prefix(&partial_dir, &out_dir, None, "vendor/").unwrap();
         let models: serde_json::Value = serde_json::from_slice(
             &fs::read(out_dir.join("providers/abcdef0123456789/v1/models.json")).unwrap(),
         )
