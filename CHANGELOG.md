@@ -48,6 +48,8 @@ JSON contract is versioned separately by `schema_version`.
 ### Fixed
 
 - Provider pages use root-relative links for shared assets and navigation.
+- The dashboard serves a favicon, avoiding a browser 404.
 - Merge and publish paths preserve the current site when a partial is stale.
+- Atomic writes remove their temporary file when a rename fails.
 - Reference math requires an explicit `ANSWER:` line.
 - LMFPD transport preference and HTTP failure classification.
