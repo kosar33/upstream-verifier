@@ -20,6 +20,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
   <title>upstream-verifier</title>
   <style>
     :root { color-scheme: light dark; --bg:#f6f7f9; --fg:#15181d; --muted:#5b6472; --card:#fff; --line:#dde2ea; --ok:#16794b; --warn:#9a6400; --bad:#b42318; }
@@ -99,7 +100,13 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 (async () => {
   const fmt = (s) => s ? new Date(s).toLocaleString() : "—";
   const cls = (s) => s === "ok" ? "ok" : (s === "unavailable" || s === "auth_failed" || s === "maintenance" ? "bad" : "warn");
-  const esc = (s) => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+  const safeHref = (s) => {
+    const value = String(s ?? "").trim();
+    if (/^https:\/\//i.test(value)) return value;
+    if (/^[a-z][a-z0-9+.-]*:/i.test(value) || value.startsWith("//")) return "#";
+    return value || "#";
+  };
   const norm = (s) => String(s ?? "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
   const ratingAlias = { "hy4flash": "tencent hy4 flash", "hy4 flash": "tencent hy4 flash", "hy4": "tencent hy4", "command a plus": "command a" };
   try {
@@ -173,7 +180,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
       heading.hidden = false;
       note.hidden = false;
       chart.hidden = false;
-      note.innerHTML = `${esc(ratings.index || "Artificial Analysis Intelligence Index")} mapped by the LMFPD-recognized model, not by the provider model id. Only working models with a recognized name and an Artificial Analysis match are shown. Snapshot ${esc(fmt(ratings.fetched_at))}; ${esc(skipped)} of ${esc(working)} working model(s) not mapped. <a href="${esc(ratings.source || "https://artificialanalysis.ai/leaderboards/models")}">Artificial Analysis</a>`;
+      note.innerHTML = `${esc(ratings.index || "Artificial Analysis Intelligence Index")} mapped by the LMFPD-recognized model, not by the provider model id. Only working models with a recognized name and an Artificial Analysis match are shown. Snapshot ${esc(fmt(ratings.fetched_at))}; ${esc(skipped)} of ${esc(working)} working model(s) not mapped. <a href="${esc(safeHref(ratings.source || "https://artificialanalysis.ai/leaderboards/models"))}">Artificial Analysis</a>`;
       chart.innerHTML = entries.length ? entries.map(e => {
         const names = [...e.predictions].sort();
         const ids = [...e.modelIds].sort();
@@ -205,11 +212,11 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
       document.getElementById("providers").innerHTML = providers.providers.map(p => {
         const av = p.availability || {};
         const cov = av.coverage == null ? "—" : `${Math.round(av.coverage * 100)}%`;
-        return `<a href="${esc(p.path)}"><code>${esc(p.id)}</code> · ${esc(p.api_status)} · ${esc(cov)}</a>`;
+        return `<a href="${esc(safeHref(p.path))}"><code>${esc(p.id)}</code> · ${esc(p.api_status)} · ${esc(cov)}</a>`;
       }).join("");
     }
 
-    const months = Array.isArray(index) ? index.slice().sort().reverse().slice(0, 3) : [];
+    const months = Array.isArray(index) ? index.filter(m => /^\d{4}-\d{2}$/.test(String(m))).slice().sort().reverse().slice(0, 3) : [];
     const texts = await Promise.all(months.map(m => fetch(`v1/history/${m}.jsonl`).then(r => r.text()).catch(() => "")));
     const events = texts.join("\n").split("\n").filter(Boolean).map(l => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
     events.sort((a, b) => String(b.ts).localeCompare(String(a.ts)));

@@ -12,17 +12,28 @@ from __future__ import annotations
 import json
 import re
 import sys
+import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from html.parser import HTMLParser
 
 URL = "https://artificialanalysis.ai/leaderboards/models"
+MAX_RESPONSE_BYTES = 5 * 1024 * 1024
+SCORE_RE = re.compile(r"^[0-9]{1,3}$")
+SLUG_RE = re.compile(r"^[A-Za-z0-9._~-]+$")
 VARIANT_RE = re.compile(
     r"(?:,\s*Default Fallback)?"
     r"(?:\s+(?:Max|Xhigh|High|Medium|Low|Minimal))?$",
     re.IGNORECASE,
 )
 DEFAULT_FALLBACK_RE = re.compile(r",\s*Default Fallback$", re.IGNORECASE)
+
+
+class NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(
+            req.full_url, code, "redirect not allowed", headers, fp
+        )
 
 
 class LeaderboardParser(HTMLParser):
@@ -58,17 +69,24 @@ class LeaderboardParser(HTMLParser):
             self._row.append(text)
             self._cell = None
         elif tag == "tr" and self._row is not None:
-            if len(self._row) >= 2 and self._row[1].isdigit():
+            if len(self._row) >= 2 and SCORE_RE.fullmatch(self._row[1]):
                 name = self._row[0]
                 score = int(self._row[1])
+                if not name or not 0 <= score <= 100:
+                    self._row = None
+                    self._row_slug = None
+                    return
                 base = DEFAULT_FALLBACK_RE.sub("", name)
                 base = VARIANT_RE.sub("", base).strip()
+                slug = self._row_slug
+                if slug is not None and not SLUG_RE.fullmatch(slug):
+                    slug = None
                 self.rows.append(
                     {
                         "name": name,
                         "base_name": base,
                         "score": score,
-                        "slug": self._row_slug,
+                        "slug": slug,
                     }
                 )
             self._row = None
@@ -77,8 +95,13 @@ class LeaderboardParser(HTMLParser):
 
 def main() -> int:
     request = urllib.request.Request(URL, headers={"User-Agent": "upstream-verifier/0.1"})
-    with urllib.request.urlopen(request, timeout=30) as response:
-        html = response.read().decode("utf-8", "replace")
+    opener = urllib.request.build_opener(NoRedirectHandler())
+    with opener.open(request, timeout=30) as response:
+        raw = response.read(MAX_RESPONSE_BYTES + 1)
+    if len(raw) > MAX_RESPONSE_BYTES:
+        print("Artificial Analysis response is too large", file=sys.stderr)
+        return 1
+    html = raw.decode("utf-8", "replace")
     parser = LeaderboardParser()
     parser.feed(html)
     seen: set[tuple[str, str, int]] = set()
