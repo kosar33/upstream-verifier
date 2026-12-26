@@ -47,6 +47,7 @@ pub struct Config {
     pub api_key: String,
     pub site_url: Option<String>,
     pub provider_default: bool,
+    pub model_prefix: String,
     pub math_shard_size: usize,
     pub heavy_cohort: Vec<String>,
     pub tasks: Vec<MathTask>,
@@ -81,6 +82,7 @@ impl Config {
                 )
             })
             .unwrap_or(true);
+        let model_prefix = normalize_model_prefix(&env::var("MODEL_ID_PREFIX").unwrap_or_default());
         let tasks_path =
             env::var("MATH_TASKS_PATH").unwrap_or_else(|_| "tasks/reference_math.json".to_string());
         let tasks = load_tasks(Path::new(&tasks_path))?;
@@ -112,6 +114,7 @@ impl Config {
             api_key,
             site_url,
             provider_default,
+            model_prefix,
             math_shard_size,
             heavy_cohort,
             tasks,
@@ -144,6 +147,14 @@ impl Config {
                     .is_some_and(|p| model.starts_with(p))
         })
     }
+
+    pub fn public_model_id(&self, model: &str) -> String {
+        strip_model_prefix(&self.model_prefix, model).to_string()
+    }
+
+    pub fn upstream_model_id(&self, model: &str) -> String {
+        add_model_prefix(&self.model_prefix, model)
+    }
 }
 
 /// Stable public identifier for a provider endpoint.
@@ -164,6 +175,32 @@ pub fn is_valid_provider_id(value: &str) -> bool {
         && value
             .bytes()
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Normalize an optional upstream model-id prefix such as `vendor/`.
+pub fn normalize_model_prefix(prefix: &str) -> String {
+    let trimmed = prefix.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        String::new()
+    } else {
+        format!("{trimmed}/")
+    }
+}
+
+pub fn strip_model_prefix<'a>(prefix: &str, model: &'a str) -> &'a str {
+    if prefix.is_empty() {
+        model
+    } else {
+        model.strip_prefix(prefix).unwrap_or(model)
+    }
+}
+
+pub fn add_model_prefix(prefix: &str, model: &str) -> String {
+    if prefix.is_empty() || model.starts_with(prefix) {
+        model.to_string()
+    } else {
+        format!("{prefix}{model}")
+    }
 }
 
 fn env_usize(name: &str, default: usize) -> usize {
@@ -254,5 +291,19 @@ mod tests {
         assert!(!is_valid_provider_id("6C33498C3F396A36"));
         assert!(!is_valid_provider_id("6c33498c3f396a3"));
         assert!(!is_valid_provider_id("6c33498c3f396a3g"));
+    }
+
+    #[test]
+    fn model_prefix_roundtrips_without_double_prefix() {
+        assert_eq!(normalize_model_prefix("vendor"), "vendor/");
+        assert_eq!(normalize_model_prefix("vendor/"), "vendor/");
+        assert_eq!(normalize_model_prefix("  "), "");
+        assert_eq!(strip_model_prefix("vendor/", "vendor/foo"), "foo");
+        assert_eq!(strip_model_prefix("vendor/", "foo"), "foo");
+        assert_eq!(add_model_prefix("vendor/", "foo"), "vendor/foo");
+        assert_eq!(
+            add_model_prefix("vendor/", "vendor/foo"),
+            "vendor/foo"
+        );
     }
 }

@@ -15,7 +15,7 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 // =====================================================================================================================
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
 use std::path::PathBuf;
@@ -28,7 +28,9 @@ use upstream_verifier::checks::{
     current_time_parts, image_data_url, load_detector, now_rfc3339, run_image, run_lmfpd,
     run_reference_math, run_simple_math,
 };
-use upstream_verifier::config::{Config, is_valid_provider_id, provider_id};
+use upstream_verifier::config::{
+    Config, is_valid_provider_id, normalize_model_prefix, provider_id, strip_model_prefix,
+};
 use upstream_verifier::http::ApiClient;
 use upstream_verifier::model::{
     ApiProbe, AvailabilityState, LmfpdResult, ModelProbe, Partial, ProviderEntry, ProvidersDoc,
@@ -37,7 +39,8 @@ use upstream_verifier::model::{
 use upstream_verifier::scenario::{ErrorKind, Transport};
 use upstream_verifier::schedule::select_shard;
 use upstream_verifier::site::{
-    load_providers, load_providers_from_dir, load_site_for_provider, write_providers, write_site,
+    SiteSnapshot, load_providers, load_providers_from_dir, load_site_for_provider, write_providers,
+    write_site,
 };
 use upstream_verifier::state::merge_partial;
 
@@ -125,12 +128,13 @@ fn main() -> Result<()> {
 fn run_validate() -> Result<()> {
     let cfg = Config::from_env()?;
     println!(
-        "config ok: tasks={} normal_tasks={} heavy_tasks={} heavy_cohort={} site_url_set={} transport={}",
+        "config ok: tasks={} normal_tasks={} heavy_tasks={} heavy_cohort={} site_url_set={} model_prefix={} transport={}",
         cfg.tasks.len(),
         cfg.normal_tasks().len(),
         cfg.heavy_tasks().len(),
         cfg.heavy_cohort.len(),
         cfg.site_url.is_some(),
+        cfg.model_prefix,
         match cfg.transport {
             Transport::Responses => "responses",
             Transport::ChatCompletions => "chat_completions",
@@ -157,6 +161,7 @@ fn run_fast(out_dir: &PathBuf, site_url_override: Option<String>) -> Result<()> 
         cfg.api_key.clone(),
         cfg.request_timeout,
         cfg.transport,
+        cfg.model_prefix.clone(),
     );
     let started_at = now_rfc3339();
     let start = Instant::now();
@@ -169,6 +174,11 @@ fn run_fast(out_dir: &PathBuf, site_url_override: Option<String>) -> Result<()> 
         duration_ms: 0,
         provider_id: Some(provider_key),
         provider_default: cfg.provider_default,
+        model_prefix: if cfg.model_prefix.is_empty() {
+            None
+        } else {
+            Some(cfg.model_prefix.clone())
+        },
         api: None,
         inventory: None,
         availability: AvailabilityState::default(),
@@ -326,6 +336,7 @@ fn run_deep(
         cfg.api_key.clone(),
         cfg.request_timeout,
         cfg.transport,
+        cfg.model_prefix.clone(),
     );
     let started_at = now_rfc3339();
     let start = Instant::now();
@@ -337,6 +348,11 @@ fn run_deep(
         duration_ms: 0,
         provider_id: Some(provider_key),
         provider_default: cfg.provider_default,
+        model_prefix: if cfg.model_prefix.is_empty() {
+            None
+        } else {
+            Some(cfg.model_prefix.clone())
+        },
         api: None,
         inventory: None,
         availability: AvailabilityState::default(),
@@ -494,6 +510,7 @@ fn run_math(
         cfg.api_key.clone(),
         cfg.request_timeout,
         cfg.transport,
+        cfg.model_prefix.clone(),
     );
     let started_at = now_rfc3339();
     let start = Instant::now();
@@ -508,6 +525,11 @@ fn run_math(
         duration_ms: 0,
         provider_id: Some(provider_key),
         provider_default: cfg.provider_default,
+        model_prefix: if cfg.model_prefix.is_empty() {
+            None
+        } else {
+            Some(cfg.model_prefix.clone())
+        },
         api: None,
         inventory: None,
         availability: AvailabilityState::default(),
@@ -656,7 +678,7 @@ fn run_merge(
         .filter(|s| !s.is_empty());
     let raw = fs::read(partial_dir.join("partial.json"))
         .with_context(|| format!("cannot read {}", partial_dir.join("partial.json").display()))?;
-    let partial: Partial = serde_json::from_slice(&raw).context("invalid partial.json")?;
+    let mut partial: Partial = serde_json::from_slice(&raw).context("invalid partial.json")?;
     let provider_key = partial
         .provider_id
         .clone()
@@ -664,9 +686,17 @@ fn run_merge(
     if !is_valid_provider_id(&provider_key) {
         anyhow::bail!("invalid provider_id in partial.json: {provider_key:?}");
     }
+    let model_prefix = partial
+        .model_prefix
+        .clone()
+        .or_else(|| env::var("MODEL_ID_PREFIX").ok())
+        .map(|prefix| normalize_model_prefix(&prefix))
+        .unwrap_or_default();
+    normalize_partial(&mut partial, &model_prefix);
     let provider_default = partial.provider_default;
-    let snapshot =
+    let mut snapshot =
         load_site_for_provider(site_url.as_deref(), Some(&provider_key), provider_default);
+    normalize_site_snapshot(&mut snapshot, &model_prefix);
     let result = merge_partial(snapshot, &partial);
     let provider_dir = out_dir.join("providers").join(&provider_key);
     write_site(
@@ -704,6 +734,71 @@ fn run_merge(
         result.history.values().map(Vec::len).sum::<usize>()
     );
     Ok(())
+}
+
+fn normalize_site_snapshot(snapshot: &mut SiteSnapshot, prefix: &str) {
+    if prefix.is_empty() {
+        return;
+    }
+    if let Some(models) = snapshot.models.as_mut() {
+        let mut normalized = BTreeMap::new();
+        for (key, state) in std::mem::take(&mut models.models) {
+            let public = strip_model_prefix(prefix, &key).to_string();
+            if public == key || !normalized.contains_key(&public) {
+                normalized.insert(public, state);
+            }
+        }
+        models.models = normalized;
+    }
+    if let Some(deep) = snapshot.deep.as_mut() {
+        for item in &mut deep.lmfpd {
+            item.model = strip_model_prefix(prefix, &item.model).to_string();
+        }
+        for item in &mut deep.images {
+            item.model = strip_model_prefix(prefix, &item.model).to_string();
+        }
+        for item in &mut deep.math {
+            item.model = strip_model_prefix(prefix, &item.model).to_string();
+        }
+    }
+    for events in snapshot.history.values_mut() {
+        for event in events {
+            if let Some(model) = event.model.as_mut() {
+                *model = strip_model_prefix(prefix, model).to_string();
+            }
+        }
+    }
+}
+
+fn normalize_partial(partial: &mut Partial, prefix: &str) {
+    if prefix.is_empty() {
+        return;
+    }
+    if let Some(inventory) = partial.inventory.as_mut() {
+        for model in inventory {
+            *model = strip_model_prefix(prefix, model).to_string();
+        }
+    }
+    for model in &mut partial.new_models {
+        *model = strip_model_prefix(prefix, model).to_string();
+    }
+    for probe in &mut partial.probes {
+        probe.model = strip_model_prefix(prefix, &probe.model).to_string();
+    }
+    for item in &mut partial.lmfpd {
+        item.model = strip_model_prefix(prefix, &item.model).to_string();
+    }
+    for item in &mut partial.images {
+        item.model = strip_model_prefix(prefix, &item.model).to_string();
+    }
+    for item in &mut partial.math {
+        item.model = strip_model_prefix(prefix, &item.model).to_string();
+    }
+    for event in &mut partial.events {
+        if let Some(model) = event.model.as_mut() {
+            *model = strip_model_prefix(prefix, model).to_string();
+        }
+    }
 }
 
 fn merge_provider_entries(providers: &mut ProvidersDoc, extra: ProvidersDoc) {
@@ -998,6 +1093,48 @@ mod tests {
         assert!(error.to_string().contains("invalid provider_id"));
         assert!(!root.join("pwn").exists());
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn merge_strips_configured_model_prefix() {
+        let root = std::env::temp_dir().join(format!(
+            "upstream-verifier-merge-prefix-{}",
+            std::process::id()
+        ));
+        let partial_dir = root.join("partial");
+        let out_dir = root.join("out");
+        fs::create_dir_all(&partial_dir).unwrap();
+        fs::write(
+            partial_dir.join("partial.json"),
+            r#"{"lane":"fast","started_at":"2026-12-25T00:00:00Z","finished_at":"2026-12-25T00:00:01Z","duration_ms":1000,"provider_id":"abcdef0123456789","provider_default":false,"model_prefix":"vendor/","inventory":["vendor/foo"],"probes":[{"model":"vendor/foo","at":"2026-12-25T00:00:00Z","ok":true,"correct":true,"http":200,"ms":10,"kind":null,"transport":"responses","problem":null,"expected":null,"answer":null}]}"#,
+        )
+        .unwrap();
+        run_merge(&partial_dir, &out_dir, None).unwrap();
+        let models: serde_json::Value = serde_json::from_slice(
+            &fs::read(out_dir.join("providers/abcdef0123456789/v1/models.json")).unwrap(),
+        )
+        .unwrap();
+        assert!(models["models"].get("foo").is_some());
+        assert!(models["models"].get("vendor/foo").is_none());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn site_snapshot_normalization_strips_model_prefix() {
+        use upstream_verifier::model::{ModelState, ModelsDoc};
+
+        let mut models = ModelsDoc::default();
+        models
+            .models
+            .insert("vendor/foo".to_string(), ModelState::default());
+        let mut snapshot = SiteSnapshot {
+            models: Some(models),
+            ..Default::default()
+        };
+        normalize_site_snapshot(&mut snapshot, "vendor/");
+        let models = snapshot.models.unwrap();
+        assert!(models.models.contains_key("foo"));
+        assert!(!models.models.contains_key("vendor/foo"));
     }
 
     fn model_state(

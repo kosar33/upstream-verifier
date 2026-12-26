@@ -249,7 +249,8 @@ fn decision_str(decision: Decision) -> String {
 }
 
 fn detect_config(config: &Config, model: &str, api: Api) -> DetectConfig {
-    let mut detect = DetectConfig::new(&config.base_url, &config.api_key, model);
+    let upstream_model = config.upstream_model_id(model);
+    let mut detect = DetectConfig::new(&config.base_url, &config.api_key, &upstream_model);
     detect.api = api;
     detect.parallel = config.lmfp_parallel;
     detect.count = 3;

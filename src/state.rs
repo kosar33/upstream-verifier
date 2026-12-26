@@ -775,6 +775,7 @@ mod tests {
             duration_ms: 1000,
             provider_id: Some("0123456789abcdef".to_string()),
             provider_default: true,
+            model_prefix: None,
             api: Some(ApiProbe {
                 at: "2026-12-24T00:00:00Z".to_string(),
                 ok: true,

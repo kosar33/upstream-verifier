@@ -342,6 +342,8 @@ pub struct Partial {
     pub provider_id: Option<String>,
     #[serde(default)]
     pub provider_default: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_prefix: Option<String>,
     #[serde(default)]
     pub api: Option<ApiProbe>,
     #[serde(default)]

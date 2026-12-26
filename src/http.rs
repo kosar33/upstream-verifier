@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+use crate::config::{add_model_prefix, strip_model_prefix};
 use crate::scenario::{ErrorKind, Transport, classify_http};
 
 #[derive(Clone, Debug)]
@@ -52,6 +53,7 @@ pub struct ApiClient {
     api_key: String,
     agent: ureq::Agent,
     preferred_transport: Transport,
+    model_prefix: String,
 }
 
 impl ApiClient {
@@ -60,6 +62,7 @@ impl ApiClient {
         api_key: String,
         timeout: Duration,
         preferred_transport: Transport,
+        model_prefix: String,
     ) -> Self {
         let agent = ureq::AgentBuilder::new()
             .timeout_connect(Duration::from_secs(20))
@@ -70,6 +73,7 @@ impl ApiClient {
             api_key,
             agent,
             preferred_transport,
+            model_prefix,
         }
     }
 
@@ -102,7 +106,10 @@ impl ApiClient {
                         });
                     }
                 };
-                let models = parse_model_list(&value);
+                let models: Vec<String> = parse_model_list(&value)
+                    .into_iter()
+                    .map(|model| strip_model_prefix(&self.model_prefix, &model).to_string())
+                    .collect();
                 if models.is_empty() {
                     return Err(CallError {
                         http: Some(status),
@@ -195,14 +202,15 @@ impl ApiClient {
         max_tokens: u32,
     ) -> Result<ProbeResponse, CallError> {
         let start = Instant::now();
+        let upstream_model = add_model_prefix(&self.model_prefix, model);
         let (path, payload) = match transport {
             Transport::Responses => (
                 "/responses",
-                responses_payload(model, prompt, image_data_url, max_tokens),
+                responses_payload(&upstream_model, prompt, image_data_url, max_tokens),
             ),
             Transport::ChatCompletions => (
                 "/chat/completions",
-                chat_payload(model, prompt, image_data_url, max_tokens),
+                chat_payload(&upstream_model, prompt, image_data_url, max_tokens),
             ),
         };
         let request = self
@@ -232,7 +240,8 @@ impl ApiClient {
                     ms,
                     transport,
                     text: parsed.text,
-                    response_model: string_field(&value, "model"),
+                    response_model: string_field(&value, "model")
+                        .map(|model| strip_model_prefix(&self.model_prefix, &model).to_string()),
                     finish_reason: parsed.finish_reason,
                     status: parsed.status,
                     usage: value.get("usage").cloned(),
@@ -428,4 +437,96 @@ fn string_field(value: &Value, field: &str) -> Option<String> {
         .get(field)
         .and_then(Value::as_str)
         .map(ToOwned::to_owned)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
+    use std::thread;
+
+    use super::*;
+
+    fn read_request(stream: &mut std::net::TcpStream) -> String {
+        let mut buffer = Vec::new();
+        let mut chunk = [0u8; 4096];
+        loop {
+            let read = stream.read(&mut chunk).unwrap();
+            if read == 0 {
+                break;
+            }
+            buffer.extend_from_slice(&chunk[..read]);
+            let Some(header_end) = buffer.windows(4).position(|window| window == b"\r\n\r\n")
+            else {
+                continue;
+            };
+            let header_end = header_end + 4;
+            let headers = String::from_utf8_lossy(&buffer[..header_end]);
+            let content_length = headers
+                .lines()
+                .find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    if name.eq_ignore_ascii_case("content-length") {
+                        value.trim().parse::<usize>().ok()
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or(0);
+            while buffer.len() < header_end + content_length {
+                let read = stream.read(&mut chunk).unwrap();
+                if read == 0 {
+                    break;
+                }
+                buffer.extend_from_slice(&chunk[..read]);
+            }
+            return String::from_utf8_lossy(&buffer).to_string();
+        }
+        String::from_utf8_lossy(&buffer).to_string()
+    }
+
+    #[test]
+    fn model_prefix_is_stripped_from_list_and_added_to_probe() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let captured_by_server = Arc::clone(&captured);
+        let server = thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let request = read_request(&mut stream);
+                captured_by_server.lock().unwrap().push(request.clone());
+                let body = if request.starts_with("GET /models") {
+                    r#"{"data":[{"id":"vendor/foo"}]}"#
+                } else {
+                    r#"{"output_text":"42"}"#
+                };
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                stream.write_all(response.as_bytes()).unwrap();
+            }
+        });
+
+        let client = ApiClient::new(
+            format!("http://{address}"),
+            "test-key".to_string(),
+            Duration::from_secs(5),
+            Transport::Responses,
+            "vendor/".to_string(),
+        );
+        let list = client.get_models().unwrap();
+        assert_eq!(list.models, vec!["foo".to_string()]);
+        let response = client.probe_text("foo", "hi", 16).unwrap();
+        assert_eq!(response.text, "42");
+        server.join().unwrap();
+
+        let requests = captured.lock().unwrap();
+        assert!(requests.iter().any(|request| {
+            request.starts_with("POST /responses") && request.contains(r#""model":"vendor/foo""#)
+        }));
+    }
 }
