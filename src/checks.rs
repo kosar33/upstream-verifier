@@ -15,6 +15,7 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 // =====================================================================================================================
 
+use std::sync::LazyLock;
 use std::time::Instant;
 
 use chrono::{SecondsFormat, Utc};
@@ -26,7 +27,16 @@ use sha2::{Digest, Sha256};
 use crate::config::{Config, MathTask};
 use crate::http::ApiClient;
 use crate::model::{ImageResult, LmfpdResult, MathResult, ModelProbe};
-use crate::scenario::ErrorKind;
+use crate::scenario::{ErrorKind, Transport, classify_http};
+
+static ANSWER_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)ANSWER\s*:\s*(-?\d+)").expect("valid answer regex"));
+static INTEGER_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"-?\d+").expect("valid integer regex"));
+static HTTP_STATUS_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(?:http|status|code)\D{0,12}([1-5]\d{2})\b")
+        .expect("valid HTTP status regex")
+});
 
 pub fn now_rfc3339() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true)
@@ -139,26 +149,7 @@ pub fn run_reference_math(client: &ApiClient, model: &str, task: &MathTask) -> M
     let at = now_rfc3339();
     let prompt = reference_prompt(&task.problem);
     match client.probe_text(model, &prompt, task.max_output_tokens) {
-        Ok(response) => {
-            let answered = !response.text.trim().is_empty();
-            let answer = answer_line(&response.text);
-            let correct = answer
-                .as_deref()
-                .is_some_and(|answer| answer_hash(answer) == task.answer_sha256);
-            MathResult {
-                model: model.to_string(),
-                at,
-                task: task.id.clone(),
-                correct,
-                answered,
-                ms: response.ms,
-                kind: if answered {
-                    None
-                } else {
-                    Some(ErrorKind::BadResponse)
-                },
-            }
-        }
+        Ok(response) => math_result_from_text(model, task, at, &response.text, response.ms),
         Err(error) => MathResult {
             model: model.to_string(),
             at,
@@ -171,19 +162,53 @@ pub fn run_reference_math(client: &ApiClient, model: &str, task: &MathTask) -> M
     }
 }
 
+fn math_result_from_text(
+    model: &str,
+    task: &MathTask,
+    at: String,
+    text: &str,
+    ms: u64,
+) -> MathResult {
+    let answer = answer_line(text);
+    let answered = answer.is_some();
+    let correct = answer
+        .as_deref()
+        .is_some_and(|answer| answer_hash(answer) == task.answer_sha256);
+    MathResult {
+        model: model.to_string(),
+        at,
+        task: task.id.clone(),
+        correct,
+        answered,
+        ms,
+        kind: if answered {
+            None
+        } else {
+            Some(ErrorKind::BadResponse)
+        },
+    }
+}
+
 pub fn load_detector(config: &Config) -> Result<Detector, ErrorKind> {
     let mut options = LoadOptions::default();
     if let Some(dir) = &config.lmfp_data_dir {
         options.sources = vec![dir.to_string_lossy().into_owned()];
         options.ttl = 0.0;
     }
-    Detector::load(&options).map_err(|_| ErrorKind::Unknown)
+    Detector::load(&options).map_err(|error| {
+        eprintln!("lmfpd detector load failed: {error}");
+        ErrorKind::Unknown
+    })
 }
 
 pub fn run_lmfpd(detector: &Detector, config: &Config, model: &str) -> LmfpdResult {
     let start = Instant::now();
     let at = now_rfc3339();
-    let mut result = match detector.detect(&detect_config(config, model, Api::Responses)) {
+    let (preferred, fallback) = match config.transport {
+        Transport::Responses => (Api::Responses, Api::ChatCompletions),
+        Transport::ChatCompletions => (Api::ChatCompletions, Api::Responses),
+    };
+    let mut result = match detector.detect(&detect_config(config, model, preferred)) {
         Ok(result) => result,
         Err(_) => {
             return LmfpdResult {
@@ -200,10 +225,11 @@ pub fn run_lmfpd(detector: &Detector, config: &Config, model: &str) -> LmfpdResu
             };
         }
     };
-    if result.analysis.is_none() && looks_like_not_found(&result) {
-        if let Ok(retry) = detector.detect(&detect_config(config, model, Api::ChatCompletions)) {
-            result = retry;
-        }
+    if result.analysis.is_none()
+        && looks_like_not_found(&result)
+        && let Ok(retry) = detector.detect(&detect_config(config, model, fallback))
+    {
+        result = retry;
     }
     let samples = result.samples.len();
     let valid_samples = result
@@ -264,7 +290,7 @@ fn detect_config(config: &Config, model: &str, api: Api) -> DetectConfig {
     detect
 }
 
-fn looks_like_not_found(result: &lmfpd::DetectResult) -> bool {
+fn lmfpd_haystack(result: &lmfpd::DetectResult) -> String {
     let mut haystack = String::new();
     if let Some(error) = &result.error {
         haystack.push_str(error);
@@ -276,47 +302,73 @@ fn looks_like_not_found(result: &lmfpd::DetectResult) -> bool {
             haystack.push(' ');
         }
     }
+    haystack
+}
+
+fn looks_like_not_found(result: &lmfpd::DetectResult) -> bool {
+    let haystack = lmfpd_haystack(result);
     let lower = haystack.to_lowercase();
     lower.contains("404") || lower.contains("model_not_found") || lower.contains("not found")
 }
 
+fn extract_http_status(text: &str) -> Option<u16> {
+    HTTP_STATUS_RE
+        .captures(text)
+        .and_then(|captures| captures.get(1))
+        .and_then(|matched| matched.as_str().parse().ok())
+}
+
 fn classify_lmfpd_failure(result: &lmfpd::DetectResult) -> ErrorKind {
-    let mut haystack = String::new();
-    if let Some(error) = &result.error {
-        haystack.push_str(error);
-        haystack.push(' ');
-    }
-    for sample in &result.samples {
-        if let Some(error) = &sample.error {
-            haystack.push_str(error);
-            haystack.push(' ');
+    let haystack = lmfpd_haystack(result);
+    if let Some(status) = extract_http_status(&haystack) {
+        let kind = classify_http(status, None, Some(&haystack));
+        if kind != ErrorKind::Unknown {
+            return kind;
         }
     }
     let lower = haystack.to_lowercase();
     if lower.contains("429") || lower.contains("rate limit") || lower.contains("лимит") {
         ErrorKind::RateLimited
+    } else if lower.contains("401")
+        || lower.contains("unauthorized")
+        || lower.contains("invalid api key")
+    {
+        ErrorKind::Auth
+    } else if lower.contains("403") || lower.contains("forbidden") {
+        ErrorKind::Forbidden
     } else if lower.contains("maintenance") || lower.contains("техническ") {
         ErrorKind::Maintenance
     } else if lower.contains("timeout") || lower.contains("timed out") {
         ErrorKind::Timeout
     } else if lower.contains("404") || lower.contains("model_not_found") {
         ErrorKind::NotFound
+    } else if lower.contains("500")
+        || lower.contains("502")
+        || lower.contains("503")
+        || lower.contains("504")
+        || lower.contains("server error")
+    {
+        ErrorKind::ServerError
+    } else if lower.contains("network") || lower.contains("connection") {
+        ErrorKind::Network
     } else {
         ErrorKind::BadResponse
     }
 }
 
 pub fn answer_line(text: &str) -> Option<String> {
-    let re = Regex::new(r"(?i)ANSWER\s*:\s*(-?\d+)").ok()?;
-    re.captures_iter(text)
+    ANSWER_RE
+        .captures_iter(text)
         .last()
         .and_then(|caps| caps.get(1))
         .map(|m| m.as_str().to_string())
 }
 
 pub fn last_integer(text: &str) -> Option<String> {
-    let re = Regex::new(r"-?\d+").ok()?;
-    re.find_iter(text).last().map(|m| m.as_str().to_string())
+    INTEGER_RE
+        .find_iter(text)
+        .last()
+        .map(|m| m.as_str().to_string())
 }
 
 pub fn answer_hash(answer: &str) -> String {
@@ -335,14 +387,8 @@ pub fn image_data_url(bytes: &[u8]) -> String {
     format!("data:image/png;base64,{encoded}")
 }
 
-pub fn current_time_parts() -> (u64, String) {
-    let now = Utc::now();
-    let seconds = now.timestamp().max(0) as u64;
-    (seconds, now.to_rfc3339_opts(SecondsFormat::Secs, true))
-}
-
-pub fn reference_task_ids(config: &Config) -> Vec<String> {
-    config.normal_tasks().iter().map(|t| t.id.clone()).collect()
+pub fn current_unix_seconds() -> u64 {
+    Utc::now().timestamp().max(0) as u64
 }
 
 #[cfg(test)]
@@ -360,5 +406,59 @@ mod tests {
     fn normalizes_hashes() {
         assert_eq!(answer_hash("681"), answer_hash(" 0681 "));
         assert_ne!(answer_hash("681"), answer_hash("682"));
+    }
+
+    #[test]
+    fn answered_requires_an_answer_line() {
+        let task = MathTask {
+            id: "t".into(),
+            problem: "p".into(),
+            answer_sha256: answer_hash("681"),
+            heavy: false,
+            max_output_tokens: 100,
+        };
+        let no_answer = math_result_from_text("m", &task, "now".into(), "I think 681", 10);
+        assert!(!no_answer.answered);
+        assert!(!no_answer.correct);
+        assert_eq!(no_answer.kind, Some(ErrorKind::BadResponse));
+
+        let answered = math_result_from_text("m", &task, "now".into(), "ANSWER: 681", 10);
+        assert!(answered.answered);
+        assert!(answered.correct);
+        assert_eq!(answered.kind, None);
+    }
+
+    #[test]
+    fn classifies_lmfpd_http_failures() {
+        let result = |error: &str| lmfpd::DetectResult {
+            challenges: Vec::new(),
+            samples: Vec::new(),
+            analysis: None,
+            error: Some(error.to_string()),
+        };
+        assert_eq!(
+            classify_lmfpd_failure(&result("HTTP 401 Unauthorized")),
+            ErrorKind::Auth
+        );
+        assert_eq!(
+            classify_lmfpd_failure(&result("HTTP 403 Forbidden")),
+            ErrorKind::Forbidden
+        );
+        assert_eq!(
+            classify_lmfpd_failure(&result("HTTP 429 all channels limited")),
+            ErrorKind::GlobalRateLimited
+        );
+        assert_eq!(
+            classify_lmfpd_failure(&result("HTTP 503 technical maintenance")),
+            ErrorKind::Maintenance
+        );
+        assert_eq!(
+            classify_lmfpd_failure(&result("HTTP 500 internal server error")),
+            ErrorKind::ServerError
+        );
+        assert_eq!(
+            classify_lmfpd_failure(&result("connection reset by peer")),
+            ErrorKind::Network
+        );
     }
 }

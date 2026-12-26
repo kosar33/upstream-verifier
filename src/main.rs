@@ -18,14 +18,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 
 use upstream_verifier::checks::{
-    current_time_parts, image_data_url, load_detector, now_rfc3339, run_image, run_lmfpd,
+    current_unix_seconds, image_data_url, load_detector, now_rfc3339, run_image, run_lmfpd,
     run_reference_math, run_simple_math,
 };
 use upstream_verifier::config::{
@@ -42,7 +42,7 @@ use upstream_verifier::site::{
     SiteSnapshot, load_providers, load_providers_from_dir, load_site_for_provider, write_providers,
     write_site,
 };
-use upstream_verifier::state::merge_partial;
+use upstream_verifier::state::{availability_from_partial, global_stop_reason, merge_partial};
 
 #[derive(Parser)]
 #[command(name = "upstream-verifier", version, about)]
@@ -55,6 +55,15 @@ struct Cli {
 enum MathKind {
     Normal,
     Heavy,
+}
+
+impl MathKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::Heavy => "heavy",
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -238,24 +247,7 @@ fn run_fast(out_dir: &PathBuf, site_url_override: Option<String>) -> Result<()> 
     partial.finished_at = now_rfc3339();
     partial.duration_ms = start.elapsed().as_millis() as u64;
     partial.availability.finished_at = partial.finished_at.clone();
-    partial.availability.checked_models = partial
-        .probes
-        .iter()
-        .filter(|probe| !probe.kind.is_some_and(ErrorKind::is_global))
-        .map(|probe| probe.model.as_str())
-        .collect::<BTreeSet<_>>()
-        .len();
-    partial.availability.coverage = partial.availability.listed_models.map(|listed| {
-        if listed == 0 {
-            1.0
-        } else {
-            partial.availability.checked_models.min(listed) as f64 / listed as f64
-        }
-    });
-    partial.availability.complete = partial
-        .availability
-        .listed_models
-        .is_some_and(|listed| partial.availability.checked_models >= listed);
+    partial.availability = availability_from_partial(&partial);
     write_partial(out_dir, &partial)?;
     println!(
         "fast: models={} checked={} coverage={:.3} complete={} stop_reason={}",
@@ -286,12 +278,7 @@ where
         let probe = probe_model(model);
         let kind = probe.kind.unwrap_or(ErrorKind::Unknown);
         if !probe.ok && kind.is_global() {
-            let reason = match kind {
-                ErrorKind::Auth => "global_auth_failure".to_string(),
-                ErrorKind::Maintenance => "global_maintenance".to_string(),
-                ErrorKind::GlobalRateLimited => "global_rate_limited".to_string(),
-                other => format!("global_{}", other.as_str()),
-            };
+            let reason = global_stop_reason(kind);
             api_failure = Some(ApiProbe {
                 at: probe.at.clone(),
                 ok: false,
@@ -573,7 +560,7 @@ fn run_math(
         MathKind::Normal => {
             let normal = cfg.normal_tasks();
             if !normal.is_empty() {
-                let (now_secs, _) = current_time_parts();
+                let now_secs = current_unix_seconds();
                 let available: Vec<String> = list
                     .models
                     .iter()
@@ -583,11 +570,10 @@ fn run_math(
                 let target = available.len().div_ceil(cfg.math_shard_size).max(1);
                 let shard = select_shard(&available, now_secs, 86_400, target, cfg.math_shard_size);
                 let day = (now_secs / 86_400) as usize;
-                let task_index = if shard.count == 0 {
-                    day % normal.len()
-                } else {
-                    (day / shard.count) % normal.len()
-                };
+                let task_index = day
+                    .checked_div(shard.count)
+                    .map(|slot| slot % normal.len())
+                    .unwrap_or(day % normal.len());
                 tasks.push(normal[task_index].clone());
                 candidates = shard.models;
             }
@@ -611,6 +597,7 @@ fn run_math(
     if let Some(model) = model_filter {
         candidates = vec![model];
     }
+    candidates.retain(|model| !model_is_unavailable(&snapshot, model));
     'tasks: for task in &tasks {
         for model in &candidates {
             let result = run_reference_math(&client, model, task);
@@ -640,9 +627,14 @@ fn run_math(
     partial.finished_at = now_rfc3339();
     partial.duration_ms = start.elapsed().as_millis() as u64;
     write_partial(out_dir, &partial)?;
+    let lane = match kind {
+        MathKind::Normal => "math",
+        MathKind::Heavy => "heavy",
+    };
     println!(
-        "math: kind={:?} tasks={} models={} results={} stopped={}",
-        kind,
+        "{}: kind={} tasks={} models={} results={} stopped={}",
+        lane,
+        kind.as_str(),
         tasks.len(),
         candidates.len(),
         partial.math.len(),
@@ -651,11 +643,7 @@ fn run_math(
     Ok(())
 }
 
-fn run_merge(
-    partial_dir: &PathBuf,
-    out_dir: &PathBuf,
-    site_url_override: Option<String>,
-) -> Result<()> {
+fn run_merge(partial_dir: &Path, out_dir: &Path, site_url_override: Option<String>) -> Result<()> {
     let model_prefix = env::var("MODEL_ID_PREFIX")
         .ok()
         .map(|prefix| normalize_model_prefix(&prefix))
@@ -664,8 +652,8 @@ fn run_merge(
 }
 
 fn run_merge_with_prefix(
-    partial_dir: &PathBuf,
-    out_dir: &PathBuf,
+    partial_dir: &Path,
+    out_dir: &Path,
     site_url_override: Option<String>,
     model_prefix: &str,
 ) -> Result<()> {
@@ -692,6 +680,13 @@ fn run_merge_with_prefix(
     let mut providers = load_providers(site_url.as_deref())?;
     let local_providers = load_providers_from_dir(out_dir)?;
     let result = merge_partial(snapshot, &partial);
+    if result.skipped_stale {
+        println!(
+            "merge: stale partial skipped lane={} provider={} finished_at={}",
+            partial.lane, provider_key, partial.finished_at
+        );
+        return Ok(());
+    }
     let provider_dir = out_dir.join("providers").join(&provider_key);
     write_site(
         &provider_dir,
@@ -833,16 +828,20 @@ fn upsert_provider(
         .iter_mut()
         .find(|provider| provider.id == provider_key)
     {
-        *existing = entry;
+        if status.updated_at.as_str() >= existing.updated_at.as_str() {
+            *existing = entry;
+        }
     } else {
         providers.providers.push(entry);
     }
     providers.providers.sort_by(|a, b| a.id.cmp(&b.id));
     providers.schema_version = upstream_verifier::model::SCHEMA_VERSION;
-    providers.updated_at = status.updated_at.clone();
+    if status.updated_at.as_str() > providers.updated_at.as_str() {
+        providers.updated_at = status.updated_at.clone();
+    }
 }
 
-fn write_provider_page(out_dir: &PathBuf, provider_key: &str) -> Result<()> {
+fn write_provider_page(out_dir: &Path, provider_key: &str) -> Result<()> {
     if !is_valid_provider_id(provider_key) {
         anyhow::bail!("invalid provider_id for provider page: {provider_key:?}");
     }
@@ -861,7 +860,9 @@ fn write_provider_page(out_dir: &PathBuf, provider_key: &str) -> Result<()> {
         .replace("href=\"v1/schema.json\"", "href=\"../../v1/schema.json\"")
         .replace(
             "<h1>upstream-verifier</h1>",
-            "<h1>upstream-verifier</h1>\n  <p class=\"small\"><a href=\"../../\">← All providers</a></p>",
+            &format!(
+                "<h1>upstream-verifier · provider <code>{provider_key}</code></h1>\n  <p class=\"small\"><a href=\"../../\">← All providers</a></p>"
+            ),
         );
     let target_dir = out_dir.join("providers").join(provider_key);
     fs::create_dir_all(&target_dir)
@@ -959,7 +960,7 @@ mod tests {
             at: "2026-12-25T00:00:00Z".to_string(),
             ok,
             correct: None,
-            http: kind.map(|_| 429).or_else(|| Some(200)),
+            http: kind.map(|_| 429).or(Some(200)),
             ms: 25_000,
             kind,
             transport: None,
@@ -1021,8 +1022,10 @@ mod tests {
     #[test]
     fn provider_index_upserts_and_sorts_entries() {
         let mut providers = ProvidersDoc::default();
-        let mut status = StatusDoc::default();
-        status.updated_at = "2026-12-25T00:00:00Z".to_string();
+        let mut status = StatusDoc {
+            updated_at: "2026-12-25T00:00:00Z".to_string(),
+            ..Default::default()
+        };
         status.api.status = upstream_verifier::model::ApiStatus::Ok;
 
         upsert_provider(&mut providers, "bbbbbbbbbbbbbbbb", false, &status);
@@ -1037,12 +1040,19 @@ mod tests {
         assert_eq!(providers.providers.len(), 2);
         assert_eq!(providers.providers[1].updated_at, status.updated_at);
         assert_eq!(providers.updated_at, status.updated_at);
+
+        status.updated_at = "2026-12-24T23:00:00Z".to_string();
+        upsert_provider(&mut providers, "bbbbbbbbbbbbbbbb", false, &status);
+        assert_eq!(providers.providers[1].updated_at, "2026-12-25T00:15:00Z");
+        assert_eq!(providers.updated_at, "2026-12-25T00:15:00Z");
     }
 
     #[test]
     fn provider_index_merges_local_entries_with_remote_entries() {
-        let mut status = StatusDoc::default();
-        status.updated_at = "2026-12-25T00:00:00Z".to_string();
+        let mut status = StatusDoc {
+            updated_at: "2026-12-25T00:00:00Z".to_string(),
+            ..Default::default()
+        };
         status.api.status = upstream_verifier::model::ApiStatus::Ok;
 
         let mut remote = ProvidersDoc::default();
@@ -1084,6 +1094,7 @@ mod tests {
         assert!(html.contains("href=\"../../v1/providers.json\""));
         assert!(html.contains("href=\"../../v1/schema.json\""));
         assert!(html.contains("All providers"));
+        assert!(html.contains("provider <code>abcdef0123456789</code>"));
         assert!(!html.contains("href=\"v1/schema.json\""));
         let _ = fs::remove_dir_all(&out);
     }

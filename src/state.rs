@@ -22,9 +22,9 @@ use serde_json::json;
 
 use crate::asm::digest64;
 use crate::model::{
-    ApiStatus, AvailabilityState, DeepDoc, DeepRun, HistoryEvent, ImageRef, LmfpdRef, MathTaskRef,
-    ModelProbe, ModelState, ModelStatus, ModelsDoc, Partial, ProbeRef, RunStamp, StatusDoc,
-    Summary,
+    ApiStatus, AvailabilityState, DeepDoc, DeepRun, HistoryEvent, ImageRef, ImageResult, LmfpdRef,
+    LmfpdResult, MathResult, MathTaskRef, ModelProbe, ModelState, ModelStatus, ModelsDoc, Partial,
+    ProbeRef, RunStamp, StatusDoc, Summary,
 };
 use crate::scenario::ErrorKind;
 use crate::site::SiteSnapshot;
@@ -34,6 +34,7 @@ pub struct MergeResult {
     pub models: ModelsDoc,
     pub deep: DeepDoc,
     pub history: BTreeMap<String, Vec<HistoryEvent>>,
+    pub skipped_stale: bool,
 }
 
 pub fn merge_partial(current: SiteSnapshot, partial: &Partial) -> MergeResult {
@@ -61,11 +62,15 @@ pub fn merge_partial(current: SiteSnapshot, partial: &Partial) -> MergeResult {
     if lane_stamp
         .is_some_and(|at| !partial.finished_at.is_empty() && partial.finished_at.as_str() <= at)
     {
+        let now = partial.finished_at.clone();
+        let mut history = current.history;
+        append_history(&mut history, &mut [], &now);
         return MergeResult {
             status: current.status.unwrap_or_default(),
             models: current.models.unwrap_or_default(),
             deep: current.deep.unwrap_or_default(),
-            history: current.history,
+            history,
+            skipped_stale: true,
         };
     }
 
@@ -128,86 +133,86 @@ pub fn merge_partial(current: SiteSnapshot, partial: &Partial) -> MergeResult {
         }
     }
 
-    if partial.lane == "fast" {
-        if let Some(inventory) = &partial.inventory {
-            let mut inventory = inventory.clone();
-            inventory.sort();
-            inventory.dedup();
-            let inventory_set: BTreeSet<String> = inventory.iter().cloned().collect();
-            if !baseline {
-                for model in &inventory {
-                    models_doc
-                        .models
-                        .entry(model.clone())
-                        .or_insert_with(|| ModelState {
-                            status: ModelStatus::Unknown,
-                            first_seen: Some(now.clone()),
-                            last_seen: Some(now.clone()),
-                            removed_at: None,
-                            new: false,
-                            consecutive_failures: 0,
-                            last_availability: None,
-                            last_math: None,
-                            last_image: None,
-                            last_lmfpd: None,
-                            reference_math: BTreeMap::new(),
-                        });
-                }
-            } else {
-                for model in &inventory {
-                    let state = models_doc.models.entry(model.clone()).or_insert_with(|| {
-                        new_events.push(HistoryEvent {
-                            ts: now.clone(),
-                            kind: "new_model".to_string(),
-                            model: Some(model.clone()),
-                            status: Some("discovered".to_string()),
-                            detail: None,
-                            id: None,
-                        });
-                        ModelState {
-                            status: ModelStatus::Unknown,
-                            first_seen: Some(now.clone()),
-                            last_seen: Some(now.clone()),
-                            removed_at: None,
-                            new: true,
-                            consecutive_failures: 0,
-                            last_availability: None,
-                            last_math: None,
-                            last_image: None,
-                            last_lmfpd: None,
-                            reference_math: BTreeMap::new(),
-                        }
+    if partial.lane == "fast"
+        && let Some(inventory) = &partial.inventory
+    {
+        let mut inventory = inventory.clone();
+        inventory.sort();
+        inventory.dedup();
+        let inventory_set: BTreeSet<String> = inventory.iter().cloned().collect();
+        if !baseline {
+            for model in &inventory {
+                models_doc
+                    .models
+                    .entry(model.clone())
+                    .or_insert_with(|| ModelState {
+                        status: ModelStatus::Unknown,
+                        first_seen: Some(now.clone()),
+                        last_seen: Some(now.clone()),
+                        removed_at: None,
+                        new: false,
+                        consecutive_failures: 0,
+                        last_availability: None,
+                        last_math: None,
+                        last_image: None,
+                        last_lmfpd: None,
+                        reference_math: BTreeMap::new(),
                     });
+            }
+        } else {
+            for model in &inventory {
+                let state = models_doc.models.entry(model.clone()).or_insert_with(|| {
+                    new_events.push(HistoryEvent {
+                        ts: now.clone(),
+                        kind: "new_model".to_string(),
+                        model: Some(model.clone()),
+                        status: Some("discovered".to_string()),
+                        detail: None,
+                        id: None,
+                    });
+                    ModelState {
+                        status: ModelStatus::Unknown,
+                        first_seen: Some(now.clone()),
+                        last_seen: Some(now.clone()),
+                        removed_at: None,
+                        new: true,
+                        consecutive_failures: 0,
+                        last_availability: None,
+                        last_math: None,
+                        last_image: None,
+                        last_lmfpd: None,
+                        reference_math: BTreeMap::new(),
+                    }
+                });
+                state.last_seen = Some(now.clone());
+                if state.status == ModelStatus::Removed {
+                    state.status = ModelStatus::Unknown;
+                    state.removed_at = None;
+                    state.new = true;
                     state.last_seen = Some(now.clone());
-                    if state.status == ModelStatus::Removed {
-                        state.status = ModelStatus::Unknown;
-                        state.removed_at = None;
-                        state.new = true;
-                        state.last_seen = Some(now.clone());
-                        new_events.push(HistoryEvent {
-                            ts: now.clone(),
-                            kind: "new_model".to_string(),
-                            model: Some(model.clone()),
-                            status: Some("reappeared".to_string()),
-                            detail: None,
-                            id: None,
-                        });
-                    }
+                    new_events.push(HistoryEvent {
+                        ts: now.clone(),
+                        kind: "new_model".to_string(),
+                        model: Some(model.clone()),
+                        status: Some("reappeared".to_string()),
+                        detail: None,
+                        id: None,
+                    });
                 }
-                for (model, state) in models_doc.models.iter_mut() {
-                    if !inventory_set.contains(model) && state.status != ModelStatus::Removed {
-                        state.status = ModelStatus::Removed;
-                        state.removed_at = Some(now.clone());
-                        state.new = false;
-                        new_events.push(HistoryEvent {
-                            ts: now.clone(),
-                            kind: "removed_model".to_string(),
-                            model: Some(model.clone()),
-                            status: Some("removed".to_string()),
-                            detail: None,
-                            id: None,
-                        });
-                    }
+            }
+            for (model, state) in models_doc.models.iter_mut() {
+                if !inventory_set.contains(model) && state.status != ModelStatus::Removed {
+                    state.status = ModelStatus::Removed;
+                    state.removed_at = Some(now.clone());
+                    state.new = false;
+                    new_events.push(HistoryEvent {
+                        ts: now.clone(),
+                        kind: "removed_model".to_string(),
+                        model: Some(model.clone()),
+                        status: Some("removed".to_string()),
+                        detail: None,
+                        id: None,
+                    });
                 }
             }
         }
@@ -302,6 +307,9 @@ pub fn merge_partial(current: SiteSnapshot, partial: &Partial) -> MergeResult {
     }
 
     for result in &partial.lmfpd {
+        if result.error_kind.is_some_and(ErrorKind::is_global) {
+            continue;
+        }
         let stale = models_doc
             .models
             .get(&result.model)
@@ -350,6 +358,9 @@ pub fn merge_partial(current: SiteSnapshot, partial: &Partial) -> MergeResult {
     }
 
     for result in &partial.images {
+        if result.kind.is_some_and(ErrorKind::is_global) {
+            continue;
+        }
         let stale = models_doc
             .models
             .get(&result.model)
@@ -396,6 +407,9 @@ pub fn merge_partial(current: SiteSnapshot, partial: &Partial) -> MergeResult {
     }
 
     for result in &partial.math {
+        if result.kind.is_some_and(ErrorKind::is_global) {
+            continue;
+        }
         let stale = models_doc
             .models
             .get(&result.model)
@@ -452,7 +466,10 @@ pub fn merge_partial(current: SiteSnapshot, partial: &Partial) -> MergeResult {
                 .as_ref()
                 .is_some_and(|r| !r.inconclusive && r.prediction.is_some());
             let image_done = state.last_image.as_ref().is_some_and(|r| r.accepted);
-            let math_done = !state.reference_math.is_empty();
+            let math_done = state
+                .reference_math
+                .values()
+                .any(|r| r.kind.is_none() && r.answered);
             if lmfpd_done && image_done && math_done {
                 state.new = false;
             }
@@ -463,9 +480,27 @@ pub fn merge_partial(current: SiteSnapshot, partial: &Partial) -> MergeResult {
         availability_from_partial(partial).checked_models
     } else if partial.lane == "deep" {
         let mut models: BTreeSet<String> = BTreeSet::new();
-        models.extend(partial.lmfpd.iter().map(|r| r.model.clone()));
-        models.extend(partial.images.iter().map(|r| r.model.clone()));
-        models.extend(partial.math.iter().map(|r| r.model.clone()));
+        models.extend(
+            partial
+                .lmfpd
+                .iter()
+                .filter(|r| !r.error_kind.is_some_and(ErrorKind::is_global))
+                .map(|r| r.model.clone()),
+        );
+        models.extend(
+            partial
+                .images
+                .iter()
+                .filter(|r| !r.kind.is_some_and(ErrorKind::is_global))
+                .map(|r| r.model.clone()),
+        );
+        models.extend(
+            partial
+                .math
+                .iter()
+                .filter(|r| !r.kind.is_some_and(ErrorKind::is_global))
+                .map(|r| r.model.clone()),
+        );
         models.len()
     } else {
         partial.probes.len() + partial.lmfpd.len() + partial.images.len() + partial.math.len()
@@ -489,9 +524,27 @@ pub fn merge_partial(current: SiteSnapshot, partial: &Partial) -> MergeResult {
 
     if partial.lane == "deep" {
         let mut models: BTreeSet<String> = BTreeSet::new();
-        models.extend(partial.lmfpd.iter().map(|r| r.model.clone()));
-        models.extend(partial.images.iter().map(|r| r.model.clone()));
-        models.extend(partial.math.iter().map(|r| r.model.clone()));
+        let lmfpd: Vec<LmfpdResult> = partial
+            .lmfpd
+            .iter()
+            .filter(|r| !r.error_kind.is_some_and(ErrorKind::is_global))
+            .cloned()
+            .collect();
+        let images: Vec<ImageResult> = partial
+            .images
+            .iter()
+            .filter(|r| !r.kind.is_some_and(ErrorKind::is_global))
+            .cloned()
+            .collect();
+        let math: Vec<MathResult> = partial
+            .math
+            .iter()
+            .filter(|r| !r.kind.is_some_and(ErrorKind::is_global))
+            .cloned()
+            .collect();
+        models.extend(lmfpd.iter().map(|r| r.model.clone()));
+        models.extend(images.iter().map(|r| r.model.clone()));
+        models.extend(math.iter().map(|r| r.model.clone()));
         if now.as_str() > deep_doc.updated_at.as_str() {
             deep_doc.updated_at = now.clone();
         }
@@ -502,9 +555,9 @@ pub fn merge_partial(current: SiteSnapshot, partial: &Partial) -> MergeResult {
             duration_ms: partial.duration_ms,
             tested_models: models.len(),
         });
-        deep_doc.lmfpd = partial.lmfpd.clone();
-        deep_doc.images = partial.images.clone();
-        deep_doc.math = partial.math.clone();
+        deep_doc.lmfpd = lmfpd;
+        deep_doc.images = images;
+        deep_doc.math = math;
     }
 
     if now.as_str() > status.updated_at.as_str() {
@@ -528,6 +581,7 @@ pub fn merge_partial(current: SiteSnapshot, partial: &Partial) -> MergeResult {
         models: models_doc,
         deep: deep_doc,
         history,
+        skipped_stale: false,
     }
 }
 
@@ -569,7 +623,16 @@ fn ensure_model<'a>(
     state
 }
 
-fn availability_from_partial(partial: &Partial) -> AvailabilityState {
+pub fn global_stop_reason(kind: ErrorKind) -> String {
+    match kind {
+        ErrorKind::Auth | ErrorKind::Forbidden => "global_auth_failure".to_string(),
+        ErrorKind::GlobalRateLimited | ErrorKind::RateLimited => "global_rate_limited".to_string(),
+        ErrorKind::Maintenance => "global_maintenance".to_string(),
+        other => format!("global_{}", other.as_str()),
+    }
+}
+
+pub fn availability_from_partial(partial: &Partial) -> AvailabilityState {
     let inventory: Option<BTreeSet<&str>> = partial
         .inventory
         .as_ref()
@@ -596,14 +659,7 @@ fn availability_from_partial(partial: &Partial) -> AvailabilityState {
                 .probes
                 .iter()
                 .find_map(|probe| probe.kind.filter(|kind| kind.is_global()))
-                .map(|kind| match kind {
-                    ErrorKind::Auth | ErrorKind::Forbidden => "global_auth_failure".to_string(),
-                    ErrorKind::GlobalRateLimited | ErrorKind::RateLimited => {
-                        "global_rate_limited".to_string()
-                    }
-                    ErrorKind::Maintenance => "global_maintenance".to_string(),
-                    other => format!("global_{}", other.as_str()),
-                })
+                .map(global_stop_reason)
         })
         .or_else(|| {
             if partial.inventory.is_none() && partial.api.as_ref().is_some_and(|api| !api.ok) {
@@ -710,10 +766,10 @@ fn append_history(
         if event.id.is_none() {
             event.id = Some(event_id(event));
         }
-        if let Some(id) = &event.id {
-            if !existing_ids.insert(id.clone()) {
-                continue;
-            }
+        if let Some(id) = &event.id
+            && !existing_ids.insert(id.clone())
+        {
+            continue;
         }
         let month = month_key(&event.ts).unwrap_or_else(|| {
             month_key(now).unwrap_or_else(|| Utc::now().format("%Y-%m").to_string())
@@ -800,7 +856,7 @@ mod tests {
             at: at.to_string(),
             ok,
             correct: None,
-            http: kind.map(|_| 429).or_else(|| Some(200)),
+            http: kind.map(|_| 429).or(Some(200)),
             ms: 5,
             kind,
             transport: Some("responses".to_string()),
@@ -1075,5 +1131,155 @@ mod tests {
         assert!(third.status.runs.deep.at.is_some());
         assert_eq!(third.status.runs.deep.tested, Some(1));
         assert_eq!(third.deep.lmfpd.len(), 1);
+    }
+
+    #[test]
+    fn forbidden_stops_sweep_and_does_not_blame_model() {
+        let mut sweep = partial("fast");
+        sweep.probes = vec![availability_probe(
+            "a",
+            "2026-12-24T00:00:01Z",
+            false,
+            Some(ErrorKind::Forbidden),
+        )];
+        let result = merge_partial(SiteSnapshot::default(), &sweep);
+        assert_eq!(
+            result.status.availability.stop_reason.as_deref(),
+            Some("global_auth_failure")
+        );
+        assert_eq!(result.status.availability.checked_models, 0);
+        assert_eq!(result.models.models["a"].status, ModelStatus::Unknown);
+        assert!(result.models.models["a"].last_availability.is_none());
+    }
+
+    #[test]
+    fn global_deep_failures_are_not_recorded_per_model() {
+        let mut deep = partial("deep");
+        deep.inventory = None;
+        deep.finished_at = "2026-12-24T00:30:00Z".to_string();
+        deep.lmfpd.push(LmfpdResult {
+            model: "a".into(),
+            at: "2026-12-24T00:25:00Z".into(),
+            decision: None,
+            prediction: None,
+            probability: None,
+            samples: 0,
+            scored_samples: 0,
+            ms: 10,
+            inconclusive: true,
+            error_kind: Some(ErrorKind::Auth),
+        });
+        deep.images.push(ImageResult {
+            model: "a".into(),
+            at: "2026-12-24T00:26:00Z".into(),
+            accepted: false,
+            http: Some(403),
+            ms: 10,
+            kind: Some(ErrorKind::Forbidden),
+            transport: None,
+        });
+        deep.math.push(MathResult {
+            model: "a".into(),
+            at: "2026-12-24T00:27:00Z".into(),
+            task: "math-2026-i-14".into(),
+            correct: false,
+            answered: false,
+            ms: 10,
+            kind: Some(ErrorKind::Maintenance),
+        });
+        let result = merge_partial(SiteSnapshot::default(), &deep);
+        assert!(!result.models.models.contains_key("a"));
+        assert!(result.deep.lmfpd.is_empty());
+        assert!(result.deep.images.is_empty());
+        assert!(result.deep.math.is_empty());
+        assert_eq!(result.status.runs.deep.tested, Some(0));
+    }
+
+    #[test]
+    fn new_model_stays_new_after_failed_math() {
+        let first = merge_partial(SiteSnapshot::default(), &partial("fast"));
+        let mut second_fast = partial("fast");
+        second_fast.inventory = Some(vec!["a".into(), "b".into(), "c".into()]);
+        second_fast.finished_at = "2026-12-24T00:15:00Z".to_string();
+        let second = merge_partial(
+            SiteSnapshot {
+                status: first.status.into(),
+                models: first.models.into(),
+                deep: first.deep.into(),
+                history: first.history,
+            },
+            &second_fast,
+        );
+        assert!(second.models.models["c"].new);
+
+        let mut deep = partial("deep");
+        deep.inventory = None;
+        deep.new_models = vec!["c".into()];
+        deep.finished_at = "2026-12-24T00:30:00Z".to_string();
+        deep.lmfpd.push(LmfpdResult {
+            model: "c".into(),
+            at: "2026-12-24T00:25:00Z".into(),
+            decision: Some("scored".into()),
+            prediction: Some("c".into()),
+            probability: Some(0.99),
+            samples: 3,
+            scored_samples: 3,
+            ms: 1000,
+            inconclusive: false,
+            error_kind: None,
+        });
+        deep.images.push(ImageResult {
+            model: "c".into(),
+            at: "2026-12-24T00:26:00Z".into(),
+            accepted: true,
+            http: Some(200),
+            ms: 100,
+            kind: None,
+            transport: Some("responses".into()),
+        });
+        deep.math.push(MathResult {
+            model: "c".into(),
+            at: "2026-12-24T00:27:00Z".into(),
+            task: "math-2026-i-14".into(),
+            correct: false,
+            answered: false,
+            ms: 200,
+            kind: Some(ErrorKind::BadResponse),
+        });
+        let third = merge_partial(
+            SiteSnapshot {
+                status: second.status.into(),
+                models: second.models.into(),
+                deep: second.deep.into(),
+                history: second.history,
+            },
+            &deep,
+        );
+        assert!(third.models.models["c"].new);
+        assert!(third.status.new_models.contains(&"c".to_string()));
+    }
+
+    #[test]
+    fn stale_partial_is_skipped_and_history_ids_are_backfilled() {
+        let first = merge_partial(SiteSnapshot::default(), &partial("fast"));
+        let mut stale = partial("fast");
+        stale.finished_at = "2026-12-24T00:00:01Z".to_string();
+        let result = merge_partial(
+            SiteSnapshot {
+                status: Some(first.status),
+                models: Some(first.models),
+                deep: Some(first.deep),
+                history: first.history,
+            },
+            &stale,
+        );
+        assert!(result.skipped_stale);
+        assert!(
+            result
+                .history
+                .values()
+                .flatten()
+                .all(|event| event.id.is_some())
+        );
     }
 }

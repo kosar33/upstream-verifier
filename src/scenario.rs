@@ -67,7 +67,7 @@ impl ErrorKind {
     pub fn is_global(self) -> bool {
         matches!(
             self,
-            Self::Auth | Self::GlobalRateLimited | Self::Maintenance
+            Self::Auth | Self::Forbidden | Self::GlobalRateLimited | Self::Maintenance
         )
     }
 
@@ -75,11 +75,7 @@ impl ErrorKind {
     pub fn is_model_specific(self) -> bool {
         matches!(
             self,
-            Self::NotFound
-                | Self::Forbidden
-                | Self::Unsupported
-                | Self::NoChannel
-                | Self::InvalidRequest
+            Self::NotFound | Self::Unsupported | Self::NoChannel | Self::InvalidRequest
         )
     }
 
@@ -212,7 +208,9 @@ mod tests {
     #[test]
     fn auth_is_global() {
         assert!(ErrorKind::Auth.is_global());
+        assert!(ErrorKind::Forbidden.is_global());
         assert!(ErrorKind::Maintenance.is_global());
         assert!(!ErrorKind::NoChannel.is_global());
+        assert!(!ErrorKind::Forbidden.is_model_specific());
     }
 }

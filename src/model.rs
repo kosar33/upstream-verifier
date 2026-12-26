@@ -34,12 +34,13 @@ pub enum ApiStatus {
     Maintenance,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ModelStatus {
     Ok,
     Degraded,
     Unavailable,
+    #[default]
     Unknown,
     Removed,
 }
@@ -146,12 +147,6 @@ pub struct ModelState {
     pub reference_math: BTreeMap<String, MathTaskRef>,
 }
 
-impl Default for ModelStatus {
-    fn default() -> Self {
-        Self::Unknown
-    }
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 pub struct Summary {
     pub total: usize,
@@ -244,7 +239,7 @@ pub struct DeepRun {
     pub tested_models: usize,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DeepDoc {
     pub schema_version: u32,
     pub updated_at: String,
@@ -255,6 +250,19 @@ pub struct DeepDoc {
     pub images: Vec<ImageResult>,
     #[serde(default)]
     pub math: Vec<MathResult>,
+}
+
+impl Default for DeepDoc {
+    fn default() -> Self {
+        Self {
+            schema_version: SCHEMA_VERSION,
+            updated_at: String::new(),
+            run: None,
+            lmfpd: Vec::new(),
+            images: Vec::new(),
+            math: Vec::new(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -387,5 +395,17 @@ impl Default for ProvidersDoc {
             updated_at: String::new(),
             providers: Vec::new(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_documents_use_current_schema_version() {
+        assert_eq!(DeepDoc::default().schema_version, SCHEMA_VERSION);
+        assert_eq!(ModelsDoc::default().schema_version, SCHEMA_VERSION);
+        assert_eq!(ProvidersDoc::default().schema_version, SCHEMA_VERSION);
     }
 }

@@ -179,10 +179,13 @@ impl ApiClient {
             ) {
                 Ok(response) => Ok(response),
                 Err(second) => {
-                    // Keep the first error only when the second did not get a
-                    // more informative HTTP status.
-                    if second.http.is_none() && first_result.is_err() {
-                        first_result
+                    let first = first_result.expect_err("fallback only runs after an error");
+                    if first.kind.is_global() && !second.kind.is_global() {
+                        Err(first)
+                    } else if second.kind.is_global() && !first.kind.is_global() {
+                        Err(second)
+                    } else if second.http.is_none() {
+                        Err(first)
                     } else {
                         Err(second)
                     }
@@ -327,28 +330,28 @@ struct ParsedResponse {
 
 fn parse_responses(value: &Value) -> ParsedResponse {
     let mut parts = Vec::new();
-    if let Some(text) = value.get("output_text").and_then(Value::as_str) {
-        if !text.is_empty() {
-            parts.push(text.to_string());
-        }
+    if let Some(text) = value.get("output_text").and_then(Value::as_str)
+        && !text.is_empty()
+    {
+        parts.push(text.to_string());
     }
-    if parts.is_empty() {
-        if let Some(output) = value.get("output").and_then(Value::as_array) {
-            for item in output {
-                if item.get("type").and_then(Value::as_str) == Some("output_text") {
-                    if let Some(text) = item.get("text").and_then(Value::as_str) {
+    if parts.is_empty()
+        && let Some(output) = value.get("output").and_then(Value::as_array)
+    {
+        for item in output {
+            if item.get("type").and_then(Value::as_str) == Some("output_text")
+                && let Some(text) = item.get("text").and_then(Value::as_str)
+            {
+                parts.push(text.to_string());
+            }
+            if item.get("type").and_then(Value::as_str) == Some("message")
+                && let Some(content) = item.get("content").and_then(Value::as_array)
+            {
+                for block in content {
+                    if block.get("type").and_then(Value::as_str) == Some("output_text")
+                        && let Some(text) = block.get("text").and_then(Value::as_str)
+                    {
                         parts.push(text.to_string());
-                    }
-                }
-                if item.get("type").and_then(Value::as_str) == Some("message") {
-                    if let Some(content) = item.get("content").and_then(Value::as_array) {
-                        for block in content {
-                            if block.get("type").and_then(Value::as_str) == Some("output_text") {
-                                if let Some(text) = block.get("text").and_then(Value::as_str) {
-                                    parts.push(text.to_string());
-                                }
-                            }
-                        }
                     }
                 }
             }
@@ -528,5 +531,38 @@ mod tests {
         assert!(requests.iter().any(|request| {
             request.starts_with("POST /responses") && request.contains(r#""model":"vendor/foo""#)
         }));
+    }
+
+    #[test]
+    fn fallback_prefers_a_global_error_over_a_model_error() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let request = read_request(&mut stream);
+                let (status, body) = if request.starts_with("POST /responses") {
+                    (404, r#"{"error":{"message":"model not found"}}"#)
+                } else {
+                    (401, r#"{"error":{"message":"unauthorized"}}"#)
+                };
+                let response = format!(
+                    "HTTP/1.1 {status} Error\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                stream.write_all(response.as_bytes()).unwrap();
+            }
+        });
+        let client = ApiClient::new(
+            format!("http://{address}"),
+            "test-key".to_string(),
+            Duration::from_secs(5),
+            Transport::Responses,
+            String::new(),
+        );
+        let error = client.probe_text("foo", "hi", 16).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Auth);
+        server.join().unwrap();
     }
 }
