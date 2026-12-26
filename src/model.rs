@@ -340,7 +340,7 @@ pub struct Partial {
     pub duration_ms: u64,
     #[serde(default)]
     pub provider_id: Option<String>,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub provider_default: bool,
     #[serde(default)]
     pub api: Option<ApiProbe>,
@@ -360,10 +360,6 @@ pub struct Partial {
     pub math: Vec<MathResult>,
     #[serde(default)]
     pub events: Vec<HistoryEvent>,
-}
-
-fn default_true() -> bool {
-    true
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

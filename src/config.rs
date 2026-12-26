@@ -157,6 +157,15 @@ pub fn provider_id(base_url: &str) -> String {
     hex::encode(&digest[..8])
 }
 
+/// Provider identifiers are public path components. Only the exact lowercase
+/// 16-hex form produced by [`provider_id`] is allowed to reach the filesystem.
+pub fn is_valid_provider_id(value: &str) -> bool {
+    value.len() == 16
+        && value
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 fn env_usize(name: &str, default: usize) -> usize {
     env::var(name)
         .ok()
@@ -235,5 +244,15 @@ mod tests {
             "6c33498c3f396a36"
         );
         assert_eq!(provider_id("https://api.example.invalid/v1").len(), 16);
+    }
+
+    #[test]
+    fn provider_id_validation_rejects_path_components() {
+        assert!(is_valid_provider_id("6c33498c3f396a36"));
+        assert!(!is_valid_provider_id("../../pwn"));
+        assert!(!is_valid_provider_id("/tmp/pwn"));
+        assert!(!is_valid_provider_id("6C33498C3F396A36"));
+        assert!(!is_valid_provider_id("6c33498c3f396a3"));
+        assert!(!is_valid_provider_id("6c33498c3f396a3g"));
     }
 }

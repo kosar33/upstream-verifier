@@ -28,7 +28,7 @@ use upstream_verifier::checks::{
     current_time_parts, image_data_url, load_detector, now_rfc3339, run_image, run_lmfpd,
     run_reference_math, run_simple_math,
 };
-use upstream_verifier::config::{Config, provider_id};
+use upstream_verifier::config::{Config, is_valid_provider_id, provider_id};
 use upstream_verifier::http::ApiClient;
 use upstream_verifier::model::{
     ApiProbe, AvailabilityState, LmfpdResult, ModelProbe, Partial, ProviderEntry, ProvidersDoc,
@@ -661,6 +661,9 @@ fn run_merge(
         .provider_id
         .clone()
         .unwrap_or_else(|| "0000000000000000".to_string());
+    if !is_valid_provider_id(&provider_key) {
+        anyhow::bail!("invalid provider_id in partial.json: {provider_key:?}");
+    }
     let provider_default = partial.provider_default;
     let snapshot =
         load_site_for_provider(site_url.as_deref(), Some(&provider_key), provider_default);
@@ -752,6 +755,9 @@ fn upsert_provider(
 }
 
 fn write_provider_page(out_dir: &PathBuf, provider_key: &str) -> Result<()> {
+    if !is_valid_provider_id(provider_key) {
+        anyhow::bail!("invalid provider_id for provider page: {provider_key:?}");
+    }
     let source = PathBuf::from("site-static/index.html");
     if !source.exists() {
         return Ok(());
@@ -952,6 +958,46 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"]
         );
+    }
+
+    #[test]
+    fn provider_page_rejects_invalid_provider_id() {
+        let out = std::env::temp_dir().join(format!(
+            "upstream-verifier-provider-page-{}",
+            std::process::id()
+        ));
+        let error = write_provider_page(&out, "../../pwn").unwrap_err();
+        assert!(error.to_string().contains("invalid provider_id"));
+        let _ = fs::remove_dir_all(&out);
+    }
+
+    #[test]
+    fn partial_provider_default_is_false_when_omitted() {
+        let partial: Partial = serde_json::from_str(
+            r#"{"lane":"fast","started_at":"2026-12-25T00:00:00Z","finished_at":"2026-12-25T00:00:01Z","duration_ms":1000}"#,
+        )
+        .unwrap();
+        assert!(!partial.provider_default);
+    }
+
+    #[test]
+    fn merge_rejects_invalid_provider_id() {
+        let root = std::env::temp_dir().join(format!(
+            "upstream-verifier-merge-invalid-{}",
+            std::process::id()
+        ));
+        let partial_dir = root.join("partial");
+        let out_dir = root.join("out");
+        fs::create_dir_all(&partial_dir).unwrap();
+        fs::write(
+            partial_dir.join("partial.json"),
+            r#"{"lane":"fast","started_at":"2026-12-25T00:00:00Z","finished_at":"2026-12-25T00:00:01Z","duration_ms":1000,"provider_id":"../../pwn","provider_default":false}"#,
+        )
+        .unwrap();
+        let error = run_merge(&partial_dir, &out_dir, None).unwrap_err();
+        assert!(error.to_string().contains("invalid provider_id"));
+        assert!(!root.join("pwn").exists());
+        let _ = fs::remove_dir_all(&root);
     }
 
     fn model_state(
