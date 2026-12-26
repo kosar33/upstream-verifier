@@ -786,7 +786,8 @@ fn event_id(event: &HistoryEvent) -> String {
 }
 
 fn month_key(ts: &str) -> Option<String> {
-    if ts.len() >= 7
+    if ts.is_ascii()
+        && ts.len() >= 7
         && ts.as_bytes()[4] == b'-'
         && ts[..4].chars().all(|c| c.is_ascii_digit())
         && ts[5..7].chars().all(|c| c.is_ascii_digit())
@@ -795,6 +796,37 @@ fn month_key(ts: &str) -> Option<String> {
     } else {
         None
     }
+}
+
+pub fn prune_history(
+    history: &mut BTreeMap<String, Vec<HistoryEvent>>,
+    keep_months: usize,
+    reference: &str,
+) {
+    if keep_months == 0 {
+        return;
+    }
+    let Some(reference_month) = month_key(reference) else {
+        return;
+    };
+    let Some(reference_index) = month_index(&reference_month) else {
+        return;
+    };
+    let keep = i64::try_from(keep_months).unwrap_or(i64::MAX);
+    let cutoff = reference_index.saturating_sub(keep - 1);
+    history.retain(|month, _| month_index(month).is_some_and(|index| index >= cutoff));
+}
+
+fn month_index(month: &str) -> Option<i64> {
+    if !month.is_ascii() || month.len() != 7 || month.as_bytes()[4] != b'-' {
+        return None;
+    }
+    let year: i64 = month[..4].parse().ok()?;
+    let month_number: i64 = month[5..7].parse().ok()?;
+    if !(1..=12).contains(&month_number) {
+        return None;
+    }
+    Some(year * 12 + (month_number - 1))
 }
 
 pub fn api_status_str(status: ApiStatus) -> &'static str {
@@ -846,7 +878,6 @@ mod tests {
             lmfpd: vec![],
             images: vec![],
             math: vec![],
-            events: vec![],
         }
     }
 
@@ -1281,5 +1312,45 @@ mod tests {
                 .flatten()
                 .all(|event| event.id.is_some())
         );
+    }
+
+    fn history_event(ts: &str) -> HistoryEvent {
+        HistoryEvent {
+            ts: ts.to_string(),
+            kind: "test".to_string(),
+            model: None,
+            status: None,
+            detail: None,
+            id: None,
+        }
+    }
+
+    #[test]
+    fn prune_history_keeps_recent_months() {
+        let mut history = BTreeMap::new();
+        for month in ["2025-01", "2025-12", "2026-01", "2026-02"] {
+            history.insert(
+                month.to_string(),
+                vec![history_event(&format!("{month}-01T00:00:00Z"))],
+            );
+        }
+        prune_history(&mut history, 2, "2026-02-15T00:00:00Z");
+        assert_eq!(
+            history.keys().map(String::as_str).collect::<Vec<_>>(),
+            vec!["2026-01", "2026-02"]
+        );
+    }
+
+    #[test]
+    fn prune_history_zero_or_invalid_reference_keeps_all() {
+        let mut history = BTreeMap::new();
+        history.insert(
+            "2025-01".to_string(),
+            vec![history_event("2025-01-01T00:00:00Z")],
+        );
+        prune_history(&mut history, 0, "2026-02-15T00:00:00Z");
+        assert_eq!(history.len(), 1);
+        prune_history(&mut history, 1, "not-a-date");
+        assert_eq!(history.len(), 1);
     }
 }

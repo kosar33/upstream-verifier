@@ -42,10 +42,6 @@ pub struct ProbeResponse {
     pub ms: u64,
     pub transport: Transport,
     pub text: String,
-    pub response_model: Option<String>,
-    pub finish_reason: Option<String>,
-    pub status: Option<String>,
-    pub usage: Option<Value>,
 }
 
 pub struct ApiClient {
@@ -234,7 +230,7 @@ impl ApiClient {
                         });
                     }
                 };
-                let parsed = match transport {
+                let text = match transport {
                     Transport::Responses => parse_responses(&value),
                     Transport::ChatCompletions => parse_chat(&value),
                 };
@@ -242,12 +238,7 @@ impl ApiClient {
                     http: status,
                     ms,
                     transport,
-                    text: parsed.text,
-                    response_model: string_field(&value, "model")
-                        .map(|model| strip_model_prefix(&self.model_prefix, &model).to_string()),
-                    finish_reason: parsed.finish_reason,
-                    status: parsed.status,
-                    usage: value.get("usage").cloned(),
+                    text,
                 })
             }
             Err(error) => Err(self.map_ureq_error(error, start)),
@@ -322,13 +313,7 @@ fn chat_payload(model: &str, prompt: &str, image_data_url: Option<&str>, max_tok
     })
 }
 
-struct ParsedResponse {
-    text: String,
-    finish_reason: Option<String>,
-    status: Option<String>,
-}
-
-fn parse_responses(value: &Value) -> ParsedResponse {
+fn parse_responses(value: &Value) -> String {
     let mut parts = Vec::new();
     if let Some(text) = value.get("output_text").and_then(Value::as_str)
         && !text.is_empty()
@@ -357,24 +342,15 @@ fn parse_responses(value: &Value) -> ParsedResponse {
             }
         }
     }
-    ParsedResponse {
-        text: parts.join("\n"),
-        finish_reason: value
-            .get("incomplete_details")
-            .and_then(|v| v.get("reason"))
-            .and_then(Value::as_str)
-            .map(ToOwned::to_owned)
-            .or_else(|| string_field(value, "status")),
-        status: string_field(value, "status"),
-    }
+    parts.join("\n")
 }
 
-fn parse_chat(value: &Value) -> ParsedResponse {
+fn parse_chat(value: &Value) -> String {
     let choice = value
         .get("choices")
         .and_then(Value::as_array)
         .and_then(|a| a.first());
-    let text = choice
+    choice
         .and_then(|c| c.get("message"))
         .and_then(|m| m.get("content"))
         .map(|content| {
@@ -389,15 +365,7 @@ fn parse_chat(value: &Value) -> ParsedResponse {
                 String::new()
             }
         })
-        .unwrap_or_default();
-    ParsedResponse {
-        text,
-        finish_reason: choice
-            .and_then(|c| c.get("finish_reason"))
-            .and_then(Value::as_str)
-            .map(ToOwned::to_owned),
-        status: None,
-    }
+        .unwrap_or_default()
 }
 
 fn parse_model_list(value: &Value) -> Vec<String> {
@@ -433,13 +401,6 @@ fn parse_error_body(body: &str) -> (Option<String>, Option<String>) {
         .and_then(Value::as_str)
         .map(ToOwned::to_owned);
     (code, message)
-}
-
-fn string_field(value: &Value, field: &str) -> Option<String> {
-    value
-        .get(field)
-        .and_then(Value::as_str)
-        .map(ToOwned::to_owned)
 }
 
 #[cfg(test)]

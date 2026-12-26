@@ -366,8 +366,6 @@ pub struct Partial {
     pub images: Vec<ImageResult>,
     #[serde(default)]
     pub math: Vec<MathResult>,
-    #[serde(default)]
-    pub events: Vec<HistoryEvent>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

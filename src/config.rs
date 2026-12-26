@@ -196,6 +196,10 @@ pub fn add_model_prefix(prefix: &str, model: &str) -> String {
     }
 }
 
+pub fn history_retention_months() -> Result<usize> {
+    env_usize("VERIFIER_HISTORY_RETENTION_MONTHS", 24)
+}
+
 fn env_bool(name: &str, default: bool) -> Result<bool> {
     match env::var(name) {
         Ok(value) => match value.trim().to_ascii_lowercase().as_str() {

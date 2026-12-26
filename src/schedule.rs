@@ -20,20 +20,10 @@
 //! A test job is stateless: the slot is derived from the current time so a
 //! delayed or manually re-run job cannot silently test the same slice forever.
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
 #[derive(Clone, Debug)]
 pub struct ShardSelection {
-    pub index: usize,
     pub count: usize,
     pub models: Vec<String>,
-}
-
-pub fn unix_seconds() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
 }
 
 pub fn select_shard(
@@ -45,7 +35,6 @@ pub fn select_shard(
 ) -> ShardSelection {
     if models.is_empty() {
         return ShardSelection {
-            index: 0,
             count: 0,
             models: Vec::new(),
         };
@@ -65,21 +54,8 @@ pub fn select_shard(
         Vec::new()
     };
     ShardSelection {
-        index,
         count,
         models: selected,
-    }
-}
-
-/// Add newly discovered models to the current shard, without duplicating.
-pub fn include_new(candidates: &mut Vec<String>, new_models: &[String], cap: usize) {
-    for model in new_models {
-        if candidates.len() >= cap {
-            break;
-        }
-        if !candidates.contains(model) {
-            candidates.push(model.clone());
-        }
     }
 }
 
@@ -106,12 +82,5 @@ mod tests {
             }
             assert_eq!(seen.len(), n, "n={n} incomplete cycle");
         }
-    }
-
-    #[test]
-    fn include_new_respects_cap_and_dedup() {
-        let mut current = vec!["a".into(), "b".into()];
-        include_new(&mut current, &["b".into(), "c".into(), "d".into()], 3);
-        assert_eq!(current, vec!["a", "b", "c"]);
     }
 }

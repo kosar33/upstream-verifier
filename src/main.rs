@@ -29,7 +29,8 @@ use upstream_verifier::checks::{
     run_reference_math, run_simple_math,
 };
 use upstream_verifier::config::{
-    Config, is_valid_provider_id, normalize_model_prefix, provider_id, strip_model_prefix,
+    Config, history_retention_months, is_valid_provider_id, normalize_model_prefix, provider_id,
+    strip_model_prefix,
 };
 use upstream_verifier::http::ApiClient;
 use upstream_verifier::model::{
@@ -40,9 +41,11 @@ use upstream_verifier::scenario::{ErrorKind, Transport};
 use upstream_verifier::schedule::select_shard;
 use upstream_verifier::site::{
     SiteSnapshot, load_providers, load_providers_from_dir, load_site_for_provider, write_providers,
-    write_site,
+    write_site, write_text_atomic,
 };
-use upstream_verifier::state::{availability_from_partial, global_stop_reason, merge_partial};
+use upstream_verifier::state::{
+    availability_from_partial, global_stop_reason, merge_partial, prune_history,
+};
 
 #[derive(Parser)]
 #[command(name = "upstream-verifier", version, about)]
@@ -191,7 +194,6 @@ fn run_fast(out_dir: &PathBuf, site_url_override: Option<String>) -> Result<()> 
         lmfpd: Vec::new(),
         images: Vec::new(),
         math: Vec::new(),
-        events: Vec::new(),
     };
 
     let list = match list_result {
@@ -338,7 +340,6 @@ fn run_deep(
         lmfpd: Vec::new(),
         images: Vec::new(),
         math: Vec::new(),
-        events: Vec::new(),
     };
     let list = match list_result {
         Ok(list) => {
@@ -510,7 +511,6 @@ fn run_math(
         lmfpd: Vec::new(),
         images: Vec::new(),
         math: Vec::new(),
-        events: Vec::new(),
     };
     let list = match list_result {
         Ok(list) => {
@@ -668,7 +668,7 @@ fn run_merge_with_prefix(
     let provider_key = partial
         .provider_id
         .clone()
-        .unwrap_or_else(|| "0000000000000000".to_string());
+        .ok_or_else(|| anyhow::anyhow!("partial.json is missing provider_id"))?;
     if !is_valid_provider_id(&provider_key) {
         anyhow::bail!("invalid provider_id in partial.json: {provider_key:?}");
     }
@@ -679,7 +679,17 @@ fn run_merge_with_prefix(
     normalize_site_snapshot(&mut snapshot, model_prefix);
     let mut providers = load_providers(site_url.as_deref())?;
     let local_providers = load_providers_from_dir(out_dir)?;
-    let result = merge_partial(snapshot, &partial);
+    let mut result = merge_partial(snapshot, &partial);
+    let retention_reference = if result.status.updated_at.is_empty() {
+        partial.finished_at.as_str()
+    } else {
+        result.status.updated_at.as_str()
+    };
+    prune_history(
+        &mut result.history,
+        history_retention_months()?,
+        retention_reference,
+    );
     if result.skipped_stale {
         println!(
             "merge: stale partial skipped lane={} provider={} finished_at={}",
@@ -781,11 +791,6 @@ fn normalize_partial(partial: &mut Partial, prefix: &str) {
     for item in &mut partial.math {
         item.model = strip_model_prefix(prefix, &item.model).to_string();
     }
-    for event in &mut partial.events {
-        if let Some(model) = event.model.as_mut() {
-            *model = strip_model_prefix(prefix, model).to_string();
-        }
-    }
 }
 
 fn merge_provider_entries(providers: &mut ProvidersDoc, extra: ProvidersDoc) {
@@ -857,6 +862,8 @@ fn write_provider_page(out_dir: &Path, provider_key: &str) -> Result<()> {
             "href=\"../../v1/providers.json\"",
         )
         .replace("href=\"v1/schema.json\"", "href=\"../../v1/schema.json\"")
+        .replace("href=\"app.css\"", "href=\"../../app.css\"")
+        .replace("src=\"app.js\"", "src=\"../../app.js\"")
         .replace(
             "<h1>upstream-verifier</h1>",
             &format!(
@@ -866,7 +873,7 @@ fn write_provider_page(out_dir: &Path, provider_key: &str) -> Result<()> {
     let target_dir = out_dir.join("providers").join(provider_key);
     fs::create_dir_all(&target_dir)
         .with_context(|| format!("cannot create {}", target_dir.display()))?;
-    fs::write(target_dir.join("index.html"), html)
+    write_text_atomic(&target_dir.join("index.html"), &html)
         .with_context(|| format!("cannot write provider page for {provider_key}"))?;
     Ok(())
 }
@@ -1143,9 +1150,15 @@ mod tests {
         let html = fs::read_to_string(out.join("providers/abcdef0123456789/index.html")).unwrap();
         assert!(html.contains("href=\"../../v1/providers.json\""));
         assert!(html.contains("href=\"../../v1/schema.json\""));
+        assert!(html.contains("href=\"../../app.css\""));
+        assert!(html.contains("src=\"../../app.js\""));
         assert!(html.contains("All providers"));
         assert!(html.contains("provider <code>abcdef0123456789</code>"));
         assert!(!html.contains("href=\"v1/schema.json\""));
+        assert!(
+            !out.join("providers/abcdef0123456789/.index.html.tmp")
+                .exists()
+        );
         let _ = fs::remove_dir_all(&out);
     }
 
@@ -1175,6 +1188,26 @@ mod tests {
         let error = run_merge(&partial_dir, &out_dir, None).unwrap_err();
         assert!(error.to_string().contains("invalid provider_id"));
         assert!(!root.join("pwn").exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn merge_rejects_missing_provider_id() {
+        let root = std::env::temp_dir().join(format!(
+            "upstream-verifier-merge-missing-provider-{}",
+            std::process::id()
+        ));
+        let partial_dir = root.join("partial");
+        let out_dir = root.join("out");
+        fs::create_dir_all(&partial_dir).unwrap();
+        fs::write(
+            partial_dir.join("partial.json"),
+            r#"{"lane":"fast","started_at":"2026-12-25T00:00:00Z","finished_at":"2026-12-25T00:00:01Z","duration_ms":1000,"provider_default":false}"#,
+        )
+        .unwrap();
+        let error = run_merge(&partial_dir, &out_dir, None).unwrap_err();
+        assert!(error.to_string().contains("missing provider_id"));
+        assert!(!out_dir.exists());
         let _ = fs::remove_dir_all(&root);
     }
 
