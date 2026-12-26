@@ -249,7 +249,11 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         .with_context(|| format!("invalid output path {}", path.display()))?;
     let temp = path.with_file_name(format!(".{file_name}.tmp"));
     fs::write(&temp, bytes).with_context(|| format!("cannot write {}", temp.display()))?;
-    fs::rename(&temp, path).with_context(|| format!("cannot replace {}", path.display()))
+    if let Err(error) = fs::rename(&temp, path) {
+        let _ = fs::remove_file(&temp);
+        return Err(error).with_context(|| format!("cannot replace {}", path.display()));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -440,6 +444,20 @@ mod tests {
                 .to_string_lossy()
                 .ends_with(".tmp")
         }));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn write_atomic_removes_temp_file_when_rename_fails() {
+        let root = std::env::temp_dir().join(format!(
+            "upstream-verifier-write-atomic-fail-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let target = root.join("target");
+        fs::create_dir_all(&target).unwrap();
+        assert!(write_atomic(&target, b"x").is_err());
+        assert!(!root.join(".target.tmp").exists());
         let _ = fs::remove_dir_all(&root);
     }
 }
