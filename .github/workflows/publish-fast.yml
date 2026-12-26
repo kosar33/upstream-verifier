@@ -80,7 +80,10 @@ jobs:
           test -n "$PUBLIC_SITE_URL" || { echo "PUBLIC_SITE_URL repository variable is required" >&2; exit 1; }
           for partial in partials/partial-fast-*; do
             test -d "$partial" || continue
-            ./target/release/upstream-verifier merge --partial-dir "$partial" --out-dir site --site-url "$PUBLIC_SITE_URL"
+            case "$partial" in
+              *-3) MODEL_ID_PREFIX=vendor/ ./target/release/upstream-verifier merge --partial-dir "$partial" --out-dir site --site-url "$PUBLIC_SITE_URL" ;;
+              *) env -u MODEL_ID_PREFIX ./target/release/upstream-verifier merge --partial-dir "$partial" --out-dir site --site-url "$PUBLIC_SITE_URL" ;;
+            esac
           done
           mkdir -p site
           cp -r site-static/. site/

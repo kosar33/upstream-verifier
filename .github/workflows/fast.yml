@@ -86,10 +86,13 @@ jobs:
               key="${!key_var}"
               default="false"
               if [ "$n" = "1" ]; then default="true"; fi
+              prefix=""
+              if [ "$n" = "3" ]; then prefix="vendor/"; fi
               out="partials/partial-fast-$n"
               mkdir -p "$out"
               env -u GITHUB_TOKEN -u GH_TOKEN \
                 UPSTREAM_BASE_URL="$base" UPSTREAM_API_KEY="$key" PROVIDER_DEFAULT="$default" \
+                MODEL_ID_PREFIX="$prefix" \
                 PUBLIC_SITE_URL="$PUBLIC_SITE_URL" VERIFIER_REQUEST_TIMEOUT_SECS="$VERIFIER_REQUEST_TIMEOUT_SECS" \
                 ./target/release/upstream-verifier fast --out-dir "$out" > "fast-$n.log" 2>&1 &
               pids+=("$!")

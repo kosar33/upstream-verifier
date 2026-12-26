@@ -250,6 +250,7 @@ Optional environment variables:
 | `VERIFIER_LMFPD_PARALLEL` | `1` | LMFPD parallel samples (clamped to 1..3) |
 | `VERIFIER_UPSTREAM_TRANSPORT` | `auto` | prefer `responses` or `chat_completions`; `auto` uses responses first |
 | `PROVIDER_DEFAULT` | `true` | whether this run writes the root `v1/` documents as the default provider; the workflow sets it per matrix slot |
+| `MODEL_ID_PREFIX` | empty | optional upstream model-id prefix: stripped from published ids and re-added on upstream calls; workflows set it per provider |
 | `LMFPD_DATA_DIR` | unset | local LMFPD reference directory for offline development |
 | `MATH_TASKS_PATH` | `tasks/reference_math.json` | reference task file |
 | `HEAVY_COHORT_PATH` | `config/heavy_cohort.txt` | heavy-suite model list, one id or `prefix*` per line |
