@@ -6,10 +6,16 @@ import fs from "node:fs";
 import vm from "node:vm";
 
 const html = fs.readFileSync(new URL("../site-static/index.html", import.meta.url), "utf8");
-const start = html.indexOf("<script>");
-const end = html.indexOf("</script>");
-if (start < 0 || end < 0) throw new Error("dashboard script not found");
-const script = html.slice(start + "<script>".length, end);
+if (html.includes("<style") || html.includes("<script>")) {
+  throw new Error("dashboard must not contain inline style or script blocks");
+}
+if (html.includes("'unsafe-inline'")) {
+  throw new Error("dashboard CSP must not allow unsafe-inline");
+}
+if (!html.includes('href="app.css"') || !html.includes('src="app.js"')) {
+  throw new Error("dashboard must load external app.css and app.js");
+}
+const script = fs.readFileSync(new URL("../site-static/app.js", import.meta.url), "utf8");
 
 async function run({ pathname = "/", responses }) {
   const elements = {};
@@ -85,6 +91,35 @@ const partial = await run({
 assert(partial.elements.sweep.textContent.includes("No availability sweep data"), "missing sweep state");
 assert(partial.elements.models.innerHTML.includes("No models yet"), "models null not handled");
 assert(!partial.elements.runs.innerHTML.includes("never"), "false never state");
+
+const rating = await run({
+  responses: {
+    "v1/status.json": { status: 200, body: "{}" },
+    "v1/models.json": {
+      status: 200,
+      body: JSON.stringify({
+        models: {
+          foo: {
+            status: "ok",
+            last_lmfpd: { prediction: "foo", probability: 0.9, inconclusive: false },
+          },
+        },
+      }),
+    },
+    "v1/history/index.json": { status: 200, body: "[]" },
+    "v1/aa_ratings.json": {
+      status: 200,
+      body: JSON.stringify({
+        index: "AA",
+        fetched_at: "2026-12-25T00:00:00Z",
+        models: [{ name: "Foo", base_name: "Foo", score: 50, slug: "foo" }],
+      }),
+    },
+    "v1/providers.json": { status: 200, body: '{"providers":[]}' },
+  },
+});
+assert(rating.elements.rating.innerHTML.includes("<progress"), "rating bar is not a progress element");
+assert(!rating.elements.rating.innerHTML.includes("style="), "rating bar uses inline style");
 
 const provider = await run({
   pathname: "/providers/abcdef0123456789/",
