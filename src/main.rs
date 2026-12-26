@@ -151,7 +151,7 @@ fn run_fast(out_dir: &PathBuf, site_url_override: Option<String>) -> Result<()> 
         site_url.as_deref(),
         Some(&provider_key),
         cfg.provider_default,
-    );
+    )?;
     let previous_ids: BTreeSet<String> = snapshot.model_ids().into_iter().collect();
     let baseline = snapshot.baseline_exists();
     let pending_new = pending_new_models(&snapshot);
@@ -321,7 +321,7 @@ fn run_deep(
         site_url.as_deref(),
         Some(&provider_key),
         cfg.provider_default,
-    );
+    )?;
     let previous_ids: BTreeSet<String> = snapshot.model_ids().into_iter().collect();
     let baseline = snapshot.baseline_exists();
     let pending_new = pending_new_models(&snapshot);
@@ -490,7 +490,7 @@ fn run_math(
         site_url.as_deref(),
         Some(&provider_key),
         cfg.provider_default,
-    );
+    )?;
     let previous_ids: BTreeSet<String> = snapshot.model_ids().into_iter().collect();
     let baseline = snapshot.baseline_exists();
     let pending_new = pending_new_models(&snapshot);
@@ -687,8 +687,10 @@ fn run_merge_with_prefix(
     normalize_partial(&mut partial, model_prefix);
     let provider_default = partial.provider_default;
     let mut snapshot =
-        load_site_for_provider(site_url.as_deref(), Some(&provider_key), provider_default);
+        load_site_for_provider(site_url.as_deref(), Some(&provider_key), provider_default)?;
     normalize_site_snapshot(&mut snapshot, model_prefix);
+    let mut providers = load_providers(site_url.as_deref())?;
+    let local_providers = load_providers_from_dir(out_dir)?;
     let result = merge_partial(snapshot, &partial);
     let provider_dir = out_dir.join("providers").join(&provider_key);
     write_site(
@@ -708,8 +710,7 @@ fn run_merge_with_prefix(
         )?;
     }
     write_provider_page(out_dir, &provider_key)?;
-    let mut providers = load_providers(site_url.as_deref());
-    merge_provider_entries(&mut providers, load_providers_from_dir(out_dir));
+    merge_provider_entries(&mut providers, local_providers);
     upsert_provider(
         &mut providers,
         &provider_key,
@@ -1108,6 +1109,32 @@ mod tests {
         .unwrap();
         assert!(models["models"].get("foo").is_some());
         assert!(models["models"].get("vendor/foo").is_none());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn merge_aborts_when_site_cannot_be_loaded() {
+        let root = std::env::temp_dir().join(format!(
+            "upstream-verifier-merge-site-error-{}",
+            std::process::id()
+        ));
+        let partial_dir = root.join("partial");
+        let out_dir = root.join("out");
+        fs::create_dir_all(&partial_dir).unwrap();
+        fs::write(
+            partial_dir.join("partial.json"),
+            r#"{"lane":"fast","started_at":"2026-12-25T00:00:00Z","finished_at":"2026-12-25T00:00:01Z","duration_ms":1000,"provider_id":"abcdef0123456789","provider_default":false,"inventory":["foo"]}"#,
+        )
+        .unwrap();
+        let error = run_merge_with_prefix(
+            &partial_dir,
+            &out_dir,
+            Some("http://127.0.0.1:1".to_string()),
+            "",
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("failed") || error.to_string().contains("HTTP"));
+        assert!(!out_dir.join("providers/abcdef0123456789").exists());
         let _ = fs::remove_dir_all(&root);
     }
 

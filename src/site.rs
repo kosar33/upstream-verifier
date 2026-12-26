@@ -20,7 +20,7 @@ use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow, bail};
 use serde::de::DeserializeOwned;
 
 use crate::model::{DeepDoc, HistoryEvent, ModelsDoc, ProvidersDoc, StatusDoc};
@@ -48,7 +48,7 @@ impl SiteSnapshot {
     }
 }
 
-pub fn load_site(site_url: Option<&str>) -> SiteSnapshot {
+pub fn load_site(site_url: Option<&str>) -> Result<SiteSnapshot> {
     load_site_at(site_url)
 }
 
@@ -56,7 +56,7 @@ pub fn load_site_for_provider(
     site_url: Option<&str>,
     provider_id: Option<&str>,
     default: bool,
-) -> SiteSnapshot {
+) -> Result<SiteSnapshot> {
     if default || provider_id.is_none() {
         return load_site(site_url);
     }
@@ -64,80 +64,111 @@ pub fn load_site_for_provider(
         .map(|s| s.trim_end_matches('/'))
         .filter(|s| !s.is_empty())
     else {
-        return SiteSnapshot::default();
+        return Ok(SiteSnapshot::default());
     };
     let provider_base = format!("{base}/providers/{}", provider_id.unwrap_or_default());
     load_site_at(Some(&provider_base))
 }
 
-fn load_site_at(site_url: Option<&str>) -> SiteSnapshot {
+fn load_site_at(site_url: Option<&str>) -> Result<SiteSnapshot> {
     let Some(base) = site_url.map(|s| s.trim_end_matches('/')) else {
-        return SiteSnapshot::default();
+        return Ok(SiteSnapshot::default());
     };
     if base.is_empty() {
-        return SiteSnapshot::default();
+        return Ok(SiteSnapshot::default());
     }
     let agent = ureq::AgentBuilder::new()
         .timeout(Duration::from_secs(15))
         .build();
-    let mut snapshot = SiteSnapshot {
-        status: fetch_json(&agent, &format!("{base}/v1/status.json")),
-        models: fetch_json(&agent, &format!("{base}/v1/models.json")),
-        deep: fetch_json(&agent, &format!("{base}/v1/deep.json")),
-        history: BTreeMap::new(),
-    };
+    let status = fetch_json::<StatusDoc>(&agent, &format!("{base}/v1/status.json"))?;
+    let models = fetch_json::<ModelsDoc>(&agent, &format!("{base}/v1/models.json"))?;
+    if status.is_none() && models.is_none() {
+        return Ok(SiteSnapshot::default());
+    }
+    if status.is_none() || models.is_none() {
+        bail!(
+            "incomplete site snapshot at {base}: status_present={} models_present={}",
+            status.is_some(),
+            models.is_some()
+        );
+    }
+    let deep = fetch_json::<DeepDoc>(&agent, &format!("{base}/v1/deep.json"))?;
     let index: Vec<String> =
-        fetch_json(&agent, &format!("{base}/v1/history/index.json")).unwrap_or_default();
+        fetch_json(&agent, &format!("{base}/v1/history/index.json"))?.unwrap_or_default();
+    let mut history = BTreeMap::new();
     for month in index {
         if !is_month_key(&month) {
-            continue;
+            bail!("invalid history month key in {base}: {month:?}");
         }
-        if let Some(text) = fetch_text(&agent, &format!("{base}/v1/history/{month}.jsonl")) {
-            let events: Vec<HistoryEvent> = text
-                .lines()
-                .filter_map(|line| serde_json::from_str::<HistoryEvent>(line).ok())
-                .collect();
-            snapshot.history.insert(month, events);
+        let text = fetch_text(&agent, &format!("{base}/v1/history/{month}.jsonl"))?
+            .ok_or_else(|| anyhow!("history month {month} is listed in index but missing"))?;
+        let mut events = Vec::new();
+        for (line_number, line) in text.lines().enumerate() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let event = serde_json::from_str::<HistoryEvent>(line)
+                .with_context(|| format!("invalid history event {month}:{}", line_number + 1))?;
+            events.push(event);
         }
+        history.insert(month, events);
     }
-    snapshot
+    Ok(SiteSnapshot {
+        status,
+        models,
+        deep,
+        history,
+    })
 }
 
-pub fn load_providers(site_url: Option<&str>) -> ProvidersDoc {
+pub fn load_providers(site_url: Option<&str>) -> Result<ProvidersDoc> {
     let Some(base) = site_url
         .map(|s| s.trim_end_matches('/'))
         .filter(|s| !s.is_empty())
     else {
-        return ProvidersDoc::default();
+        return Ok(ProvidersDoc::default());
     };
     let agent = ureq::AgentBuilder::new()
         .timeout(Duration::from_secs(15))
         .build();
-    fetch_json(&agent, &format!("{base}/v1/providers.json")).unwrap_or_default()
+    Ok(fetch_json(&agent, &format!("{base}/v1/providers.json"))?.unwrap_or_default())
 }
 
-pub fn load_providers_from_dir(out_dir: &Path) -> ProvidersDoc {
+pub fn load_providers_from_dir(out_dir: &Path) -> Result<ProvidersDoc> {
     let path = out_dir.join("v1/providers.json");
-    fs::read(&path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+    match fs::read(&path) {
+        Ok(bytes) => {
+            serde_json::from_slice(&bytes).with_context(|| format!("invalid {}", path.display()))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(ProvidersDoc::default()),
+        Err(error) => Err(error).with_context(|| format!("cannot read {}", path.display())),
+    }
 }
 
-fn fetch_text(agent: &ureq::Agent, url: &str) -> Option<String> {
-    agent
+fn fetch_text(agent: &ureq::Agent, url: &str) -> Result<Option<String>> {
+    match agent
         .get(url)
         .set("Accept", "application/json")
         .set("User-Agent", "upstream-verifier/0.1")
         .call()
-        .ok()?
-        .into_string()
-        .ok()
+    {
+        Ok(response) => response
+            .into_string()
+            .map(Some)
+            .with_context(|| format!("cannot read response body from {url}")),
+        Err(ureq::Error::Status(404, _)) => Ok(None),
+        Err(ureq::Error::Status(code, _)) => bail!("GET {url} returned HTTP {code}"),
+        Err(ureq::Error::Transport(error)) => Err(anyhow!("GET {url} failed: {error}")),
+    }
 }
 
-fn fetch_json<T: DeserializeOwned>(agent: &ureq::Agent, url: &str) -> Option<T> {
-    let text = fetch_text(agent, url)?;
-    serde_json::from_str(&text).ok()
+fn fetch_json<T: DeserializeOwned>(agent: &ureq::Agent, url: &str) -> Result<Option<T>> {
+    let Some(text) = fetch_text(agent, url)? else {
+        return Ok(None);
+    };
+    serde_json::from_str(&text)
+        .map(Some)
+        .with_context(|| format!("invalid JSON from {url}"))
 }
 
 fn is_month_key(value: &str) -> bool {
@@ -185,4 +216,147 @@ pub fn write_providers(out_dir: &Path, providers: &ProvidersDoc) -> Result<()> {
 fn write_compact<T: serde::Serialize>(path: &Path, value: &T) -> Result<()> {
     let bytes = serde_json::to_vec(value)?;
     fs::write(path, bytes).with_context(|| format!("cannot write {}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::thread;
+
+    use super::*;
+
+    fn serve(
+        routes: HashMap<&'static str, (u16, String)>,
+        expected_requests: usize,
+    ) -> (String, thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let routes = Arc::new(routes);
+        let server = thread::spawn(move || {
+            for _ in 0..expected_requests {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buffer = Vec::new();
+                let mut chunk = [0u8; 1024];
+                loop {
+                    let read = stream.read(&mut chunk).unwrap();
+                    if read == 0 {
+                        break;
+                    }
+                    buffer.extend_from_slice(&chunk[..read]);
+                    if buffer.windows(4).any(|window| window == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let request = String::from_utf8_lossy(&buffer);
+                let path = request
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .unwrap_or("/");
+                let (status, body) = routes
+                    .get(path)
+                    .cloned()
+                    .unwrap_or_else(|| (404, String::new()));
+                let reason = if status == 200 { "OK" } else { "Error" };
+                let response = format!(
+                    "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                stream.write_all(response.as_bytes()).unwrap();
+            }
+        });
+        (format!("http://{address}"), server)
+    }
+
+    fn json<T: serde::Serialize>(value: &T) -> String {
+        serde_json::to_string(value).unwrap()
+    }
+
+    #[test]
+    fn missing_site_is_empty_but_server_error_is_fatal() {
+        let routes = HashMap::from([
+            ("/v1/status.json", (404, String::new())),
+            ("/v1/models.json", (404, String::new())),
+        ]);
+        let (base, server) = serve(routes, 2);
+        let snapshot = load_site_at(Some(&base)).unwrap();
+        assert!(snapshot.status.is_none());
+        assert!(snapshot.models.is_none());
+        server.join().unwrap();
+
+        let routes = HashMap::from([("/v1/status.json", (500, String::new()))]);
+        let (base, server) = serve(routes, 1);
+        assert!(load_site_at(Some(&base)).is_err());
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn incomplete_site_snapshot_is_fatal() {
+        let routes = HashMap::from([
+            ("/v1/status.json", (200, json(&StatusDoc::default()))),
+            ("/v1/models.json", (404, String::new())),
+        ]);
+        let (base, server) = serve(routes, 2);
+        assert!(load_site_at(Some(&base)).is_err());
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn malformed_history_is_fatal() {
+        let routes = HashMap::from([
+            ("/v1/status.json", (200, json(&StatusDoc::default()))),
+            ("/v1/models.json", (200, json(&ModelsDoc::default()))),
+            ("/v1/deep.json", (404, String::new())),
+            (
+                "/v1/history/index.json",
+                (200, r#"["2026-12"]"#.to_string()),
+            ),
+            ("/v1/history/2026-12.jsonl", (200, "not-json\n".to_string())),
+        ]);
+        let (base, server) = serve(routes, 5);
+        assert!(load_site_at(Some(&base)).is_err());
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn valid_history_is_loaded() {
+        let event = r#"{"ts":"2026-12-25T00:00:00Z","kind":"api_status"}"#;
+        let routes = HashMap::from([
+            ("/v1/status.json", (200, json(&StatusDoc::default()))),
+            ("/v1/models.json", (200, json(&ModelsDoc::default()))),
+            ("/v1/deep.json", (404, String::new())),
+            (
+                "/v1/history/index.json",
+                (200, r#"["2026-12"]"#.to_string()),
+            ),
+            ("/v1/history/2026-12.jsonl", (200, format!("{event}\n"))),
+        ]);
+        let (base, server) = serve(routes, 5);
+        let snapshot = load_site_at(Some(&base)).unwrap();
+        assert_eq!(snapshot.history["2026-12"].len(), 1);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn providers_load_errors_are_fatal_but_missing_file_is_empty() {
+        let routes = HashMap::from([("/v1/providers.json", (500, String::new()))]);
+        let (base, server) = serve(routes, 1);
+        assert!(load_providers(Some(&base)).is_err());
+        server.join().unwrap();
+
+        let root = std::env::temp_dir().join(format!(
+            "upstream-verifier-providers-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("v1")).unwrap();
+        assert!(load_providers_from_dir(&root).unwrap().providers.is_empty());
+        fs::write(root.join("v1/providers.json"), b"not-json").unwrap();
+        assert!(load_providers_from_dir(&root).is_err());
+        let _ = fs::remove_dir_all(&root);
+    }
 }
