@@ -24,6 +24,12 @@ JSON contract is versioned separately by `schema_version`.
 
 ## [Unreleased]
 
+### Changed
+
+- Dashboard shows partial LMFPD predictions with a `partial` marker and error
+  kinds instead of hiding them behind `inconclusive`; models outside the deep
+  test list are marked `not in list`.
+
 ## [0.1.0] - 2026-12-26
 
 ### Added

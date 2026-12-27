@@ -65,6 +65,37 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
   };
   const errorCard = (message) => `<div class="card bad">${esc(message)}</div>`;
   const errorRow = (columns, message) => `<tr><td colspan="${columns}" class="bad small">${esc(message)}</td></tr>`;
+  const formatLmfpd = (lmfpd, inDeepList) => {
+    if (!lmfpd || typeof lmfpd !== "object") return inDeepList ? "pending" : "not in list";
+    const prediction = String(lmfpd.prediction || "").trim();
+    const probabilityValue = lmfpd.probability == null ? NaN : Number(lmfpd.probability);
+    const probability = Number.isFinite(probabilityValue) ? probabilityValue.toFixed(3) : "";
+    if (prediction) {
+      const details = [];
+      if (probability) details.push(probability);
+      if (lmfpd.inconclusive) details.push("partial");
+      return details.length ? `${prediction} (${details.join(", ")})` : prediction;
+    }
+    if (lmfpd.decision) return String(lmfpd.decision);
+    if (lmfpd.kind) return `no prediction (${lmfpd.kind})`;
+    return lmfpd.inconclusive ? "no result" : "—";
+  };
+  const formatImage = (image, inDeepList) => {
+    if (!image || typeof image !== "object") return inDeepList ? "pending" : "not in list";
+    if (typeof image.accepted === "boolean") {
+      return image.accepted ? "accepted" : (image.kind || "rejected");
+    }
+    return image.kind || "—";
+  };
+  const formatMath = (referenceMath) => {
+    if (!referenceMath || typeof referenceMath !== "object" || !Object.keys(referenceMath).length) {
+      return "not in list";
+    }
+    return Object.entries(referenceMath).map(([task, rawResult]) => {
+      const result = rawResult && typeof rawResult === "object" ? rawResult : {};
+      return `${task}: ${result.correct ? "correct" : (result.answered ? "incorrect" : "unanswered")}`;
+    }).join("; ");
+  };
 
   const renderStatus = (result) => {
     if (!result.ok) {
@@ -130,24 +161,13 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
       const sm = probe ? (probe.ok ? (probe.correct === false ? "ok (wrong math)" : "ok") : (probe.kind || "error")) : "—";
       const smFreshness = probe && probe.at ? ` <span class="muted small">${esc(fmt(probe.at))}</span>` : "";
       const image = model.last_image && typeof model.last_image === "object" ? model.last_image : null;
-      const im = image
-        ? (typeof image.accepted === "boolean"
-          ? (image.accepted ? "accepted" : (image.kind || "rejected"))
-          : (image.kind || "—"))
-        : "—";
+      const inDeepList = Boolean(model.new && model.status !== "unavailable" && model.status !== "removed")
+        || Boolean(probe && probe.ok);
+      const im = formatImage(image, inDeepList);
       const lmfpd = model.last_lmfpd && typeof model.last_lmfpd === "object" ? model.last_lmfpd : null;
-      const probabilityValue = lmfpd ? Number(lmfpd.probability) : NaN;
-      const probability = Number.isFinite(probabilityValue)
-        ? probabilityValue.toFixed(3)
-        : "—";
-      const fp = lmfpd ? (lmfpd.inconclusive ? "inconclusive" : `${lmfpd.prediction || "—"} (${probability})`) : "—";
+      const fp = formatLmfpd(lmfpd, inDeepList);
       const referenceMath = model.reference_math && typeof model.reference_math === "object" ? model.reference_math : null;
-      const rm = referenceMath && Object.keys(referenceMath).length
-        ? Object.entries(referenceMath).map(([task, rawResult]) => {
-          const result = rawResult && typeof rawResult === "object" ? rawResult : {};
-          return `${task}: ${result.correct ? "correct" : (result.answered ? "incorrect" : "unanswered")}`;
-        }).join("; ")
-        : "—";
+      const rm = formatMath(referenceMath);
       return `<tr><td><code>${esc(id)}</code>${model.new ? ' <span class="warn small">new</span>' : ""}</td>
         <td class="${cls(model.status)}">${esc(model.status ?? "—")}</td><td>${esc(sm)}${smFreshness}</td><td>${esc(im)}</td><td>${esc(fp)}</td><td>${esc(rm)}</td></tr>`;
     });
@@ -270,9 +290,23 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
       }
     }).filter(Boolean);
     events.sort((a, b) => String(b.ts || "").localeCompare(String(a.ts || "")));
-    const rows = events.slice(0, 40).map(event =>
-      `<tr><td class="small">${esc(event.ts || "—")}</td><td><code>${esc(event.kind || "—")}</code></td><td><code>${esc(event.model || "—")}</code></td><td>${esc(event.status || "—")}</td></tr>`
-    ).join("");
+    const rows = events.slice(0, 40).map(event => {
+      let status = event.status || "—";
+      if (event.kind === "lmfpd") {
+        const detail = event.detail && typeof event.detail === "object" ? event.detail : {};
+        const prediction = String(detail.prediction || "").trim();
+        if (prediction) {
+          status = `${prediction}${event.status === "inconclusive" ? " (partial)" : ""}`;
+        } else if (detail.decision) {
+          status = String(detail.decision);
+        } else if (detail.error_kind) {
+          status = `no prediction (${detail.error_kind})`;
+        } else if (event.status === "inconclusive") {
+          status = "no result";
+        }
+      }
+      return `<tr><td class="small">${esc(event.ts || "—")}</td><td><code>${esc(event.kind || "—")}</code></td><td><code>${esc(event.model || "—")}</code></td><td>${esc(status)}</td></tr>`;
+    }).join("");
     const failureRow = failed.length
       ? errorRow(4, `Could not load ${failed.map(result => result.error).join("; ")}`)
       : "";

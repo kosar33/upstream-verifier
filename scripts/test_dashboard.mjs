@@ -120,6 +120,78 @@ const rating = await run({
 });
 assert(rating.elements.rating.innerHTML.includes("<progress"), "rating bar is not a progress element");
 assert(!rating.elements.rating.innerHTML.includes("style="), "rating bar uses inline style");
+assert(rating.elements.models.innerHTML.includes("foo (0.900)"), "scored LMFPD prediction not shown");
+
+const lmfpd = await run({
+  responses: {
+    "v1/status.json": { status: 200, body: "{}" },
+    "v1/models.json": {
+      status: 200,
+      body: JSON.stringify({
+        models: {
+          partial: {
+            status: "ok",
+            last_lmfpd: { prediction: "foo", probability: null, inconclusive: true, decision: "partial" },
+          },
+          failed: {
+            status: "ok",
+            last_lmfpd: { prediction: null, probability: null, inconclusive: true, decision: null, kind: "timeout" },
+          },
+          decision: {
+            status: "ok",
+            last_lmfpd: { prediction: null, probability: null, inconclusive: true, decision: "unscorable" },
+          },
+          empty: {
+            status: "ok",
+            last_lmfpd: { prediction: null, probability: null, inconclusive: true },
+          },
+          removed: { status: "removed" },
+          pending: { status: "ok", new: true },
+        },
+      }),
+    },
+    "v1/history/index.json": { status: 200, body: '["2026-12"]' },
+    "v1/history/2026-12.jsonl": {
+      status: 200,
+      body: [
+        JSON.stringify({
+          ts: "2026-12-26T00:00:00Z",
+          kind: "lmfpd",
+          model: "partial",
+          status: "inconclusive",
+          detail: { prediction: "foo", error_kind: null },
+        }),
+        JSON.stringify({
+          ts: "2026-12-26T00:00:01Z",
+          kind: "lmfpd",
+          model: "failed",
+          status: "inconclusive",
+          detail: { prediction: null, decision: null, error_kind: "timeout" },
+        }),
+        JSON.stringify({
+          ts: "2026-12-26T00:00:02Z",
+          kind: "lmfpd",
+          model: "empty",
+          status: "inconclusive",
+          detail: {},
+        }),
+      ].join("\n"),
+    },
+    "v1/aa_ratings.json": { status: 404, body: "{}" },
+    "v1/providers.json": { status: 200, body: '{"providers":[]}' },
+  },
+});
+assert(lmfpd.elements.models.innerHTML.includes("foo (partial)"), "partial LMFPD prediction not shown");
+assert(lmfpd.elements.models.innerHTML.includes("no prediction (timeout)"), "LMFPD error kind not shown");
+assert(lmfpd.elements.models.innerHTML.includes("unscorable"), "LMFPD decision not shown");
+assert(lmfpd.elements.models.innerHTML.includes("no result"), "empty LMFPD result not shown");
+assert(lmfpd.elements.models.innerHTML.includes("not in list"), "missing model not marked as not in list");
+assert(lmfpd.elements.models.innerHTML.includes("pending"), "new model not marked as pending");
+assert(!lmfpd.elements.models.innerHTML.includes("inconclusive"), "models still show inconclusive");
+assert(lmfpd.elements.events.innerHTML.includes("foo (partial)"), "history partial prediction not shown");
+assert(lmfpd.elements.events.innerHTML.includes("no prediction (timeout)"), "history error kind not shown");
+assert(lmfpd.elements.events.innerHTML.includes("no result"), "history empty LMFPD result not shown");
+assert(!lmfpd.elements.events.innerHTML.includes("inconclusive"), "history still shows inconclusive");
 
 const provider = await run({
   pathname: "/providers/abcdef0123456789/",

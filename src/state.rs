@@ -347,6 +347,7 @@ pub fn merge_partial(current: SiteSnapshot, partial: &Partial) -> MergeResult {
                 "scored".to_string()
             }),
             detail: Some(json!({
+                "decision": result.decision,
                 "prediction": result.prediction,
                 "probability": result.probability,
                 "samples": result.samples,

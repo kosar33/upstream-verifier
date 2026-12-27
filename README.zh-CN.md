@@ -201,7 +201,7 @@ curl -fsS "$BASE/v1/models.json" | jq '.models | to_entries[] | select(.value.st
 | 扫描过程中遇到全局速率限制或 API 故障 | 记录 API 状态，将可用性标记为不完整，保留之前的模型结果 |
 | 连续临时失败 | `fast` 和 `deep` 会按模型记录并继续，直到尝试检查完整个清单；`math` 仍会停止当前分片以限制负载 |
 | 图像请求被拒绝 | 用 `kind` 记录图像拒绝；不重写可用性 |
-| LMFPD 没有完整排名或少于 3 个有效样本 | 记录 `inconclusive = true` |
+| LMFPD 没有完整排名或少于 3 个有效样本 | 记录 `inconclusive = true`；仪表盘仍显示带 `partial` 标记的部分预测，没有预测时显示错误类型。不在 deep 测试列表中的模型显示为 `not in list` |
 | 数学答案错误 | 记录 `correct = false`；模型可用性单独计算 |
 | 上游返回意外响应体 | 记录经过净化的 `bad_response` 类型；不发布原始响应体 |
 

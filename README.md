@@ -207,7 +207,7 @@ The `fast` lane uses a 25-second per-request timeout. With 37 listed models and 
 | Global rate limit or API outage in the middle of a sweep | records the API state, marks availability incomplete, preserves previous model results |
 | Transient failures in a row | `fast` and `deep` record them per model and continue until every listed model is attempted; `math` still stops its current shard to limit load |
 | Image request rejected | records image rejection with its `kind`; availability is not rewritten |
-| LMFPD has no full ranking or fewer than 3 valid samples | records `inconclusive = true` |
+| LMFPD has no full ranking or fewer than 3 valid samples | records `inconclusive = true`; the dashboard still shows the partial prediction with a `partial` marker, or the error kind when no prediction exists. Models outside the deep test list are shown as `not in list` |
 | Math answer is wrong | records `correct = false`; model availability is separate |
 | Upstream returns an unexpected body | sanitized `bad_response` kind; raw body is not published |
 
