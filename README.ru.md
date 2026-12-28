@@ -314,7 +314,7 @@ curl -fsS "$BASE/v1/models.json" | jq '.models | to_entries[] | select(.value.st
 | `VERIFIER_UPSTREAM_TRANSPORT` | `auto` | предпочитать `responses` или `chat_completions`; `auto` сначала использует responses |
 | `VERIFIER_HISTORY_RETENTION_MONTHS` | `24` | хранить столько последних месяцев истории; `0` хранит все месяцы |
 | `PROVIDER_DEFAULT` | `true` | писать ли корневые документы `v1/` как провайдера по умолчанию; workflow задаёт это для провайдера по умолчанию |
-| `MODEL_ID_PREFIX` | пусто | необязательный префикс id моделей upstream: снимается при публикации и добавляется при запросах; workflow задаёт его для провайдера |
+| `MODEL_ID_PREFIX` | пусто | необязательный список префиксов id моделей upstream через запятую: снимается при публикации и восстанавливается для каждой модели при запросах; workflow задаёт его для провайдера |
 | `LMFPD_DATA_DIR` | не задано | локальный каталог справочных данных LMFPD для офлайн-разработки |
 | `MATH_TASKS_PATH` | `tasks/reference_math.json` | файл эталонных задач |
 | `HEAVY_COHORT_PATH` | `config/heavy_cohort.txt` | список моделей для heavy, по одному id или `prefix*` на строку |

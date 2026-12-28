@@ -188,6 +188,11 @@ assert(lmfpd.elements.models.innerHTML.includes("no result"), "empty LMFPD resul
 assert(lmfpd.elements.models.innerHTML.includes("not in list"), "missing model not marked as not in list");
 assert(lmfpd.elements.models.innerHTML.includes("pending"), "new model not marked as pending");
 assert(!lmfpd.elements.models.innerHTML.includes("inconclusive"), "models still show inconclusive");
+assert(
+  lmfpd.elements.models.innerHTML.indexOf("<code>partial</code>") <
+    lmfpd.elements.models.innerHTML.indexOf("<code>removed</code>"),
+  "removed models are not sorted after active models",
+);
 assert(lmfpd.elements.events.innerHTML.includes("foo (partial)"), "history partial prediction not shown");
 assert(lmfpd.elements.events.innerHTML.includes("no prediction (timeout)"), "history error kind not shown");
 assert(lmfpd.elements.events.innerHTML.includes("no result"), "history empty LMFPD result not shown");

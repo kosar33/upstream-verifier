@@ -155,7 +155,14 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
       return;
     }
     const models = result.value && typeof result.value === "object" ? result.value : {};
-    const rows = Object.entries(models.models || {}).map(([id, raw]) => {
+    const entries = Object.entries(models.models || {});
+    entries.sort(([idA, rawA], [idB, rawB]) => {
+      const removedA = rawA && rawA.status === "removed" ? 1 : 0;
+      const removedB = rawB && rawB.status === "removed" ? 1 : 0;
+      if (removedA !== removedB) return removedA - removedB;
+      return idA < idB ? -1 : idA > idB ? 1 : 0;
+    });
+    const rows = entries.map(([id, raw]) => {
       const model = raw && typeof raw === "object" ? raw : {};
       const probe = model.last_availability && typeof model.last_availability === "object" ? model.last_availability : null;
       const sm = probe ? (probe.ok ? (probe.correct === false ? "ok (wrong math)" : "ok") : (probe.kind || "error")) : "—";

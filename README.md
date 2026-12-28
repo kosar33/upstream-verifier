@@ -251,7 +251,7 @@ Optional environment variables:
 | `VERIFIER_UPSTREAM_TRANSPORT` | `auto` | prefer `responses` or `chat_completions`; `auto` uses responses first |
 | `VERIFIER_HISTORY_RETENTION_MONTHS` | `24` | keep this many recent history months; `0` keeps all months |
 | `PROVIDER_DEFAULT` | `true` | whether this run writes the root `v1/` documents as the default provider; the workflow sets it per provider |
-| `MODEL_ID_PREFIX` | empty | optional upstream model-id prefix: stripped from published ids and re-added on upstream calls; workflows set it per provider |
+| `MODEL_ID_PREFIX` | empty | optional comma-separated upstream model-id prefixes: stripped from published ids and restored per model on upstream calls; workflows set it per provider |
 | `LMFPD_DATA_DIR` | unset | local LMFPD reference directory for offline development |
 | `MATH_TASKS_PATH` | `tasks/reference_math.json` | reference task file |
 | `HEAVY_COHORT_PATH` | `config/heavy_cohort.txt` | heavy-suite model list, one id or `prefix*` per line |

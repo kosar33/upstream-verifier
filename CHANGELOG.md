@@ -29,6 +29,11 @@ JSON contract is versioned separately by `schema_version`.
 - Dashboard shows partial LMFPD predictions with a `partial` marker and error
   kinds instead of hiding them behind `inconclusive`; models outside the deep
   test list are marked `not in list`.
+- `MODEL_ID_PREFIX` accepts a comma-separated list of prefixes and restores the
+  matching upstream prefix per model, so providers with multiple model groups
+  keep working.
+- Dashboard lists active models from `/models` first and historical `removed`
+  models after them.
 
 ## [0.1.0] - 2026-12-26
 

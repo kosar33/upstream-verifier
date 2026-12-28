@@ -201,14 +201,19 @@ pub fn load_detector(config: &Config) -> Result<Detector, ErrorKind> {
     })
 }
 
-pub fn run_lmfpd(detector: &Detector, config: &Config, model: &str) -> LmfpdResult {
+pub fn run_lmfpd(
+    detector: &Detector,
+    config: &Config,
+    model: &str,
+    upstream_model: &str,
+) -> LmfpdResult {
     let start = Instant::now();
     let at = now_rfc3339();
     let (preferred, fallback) = match config.transport {
         Transport::Responses => (Api::Responses, Api::ChatCompletions),
         Transport::ChatCompletions => (Api::ChatCompletions, Api::Responses),
     };
-    let mut result = match detector.detect(&detect_config(config, model, preferred)) {
+    let mut result = match detector.detect(&detect_config(config, upstream_model, preferred)) {
         Ok(result) => result,
         Err(_) => {
             return LmfpdResult {
@@ -227,7 +232,7 @@ pub fn run_lmfpd(detector: &Detector, config: &Config, model: &str) -> LmfpdResu
     };
     if result.analysis.is_none()
         && looks_like_not_found(&result)
-        && let Ok(retry) = detector.detect(&detect_config(config, model, fallback))
+        && let Ok(retry) = detector.detect(&detect_config(config, upstream_model, fallback))
     {
         result = retry;
     }
@@ -274,9 +279,8 @@ fn decision_str(decision: Decision) -> String {
     .to_string()
 }
 
-fn detect_config(config: &Config, model: &str, api: Api) -> DetectConfig {
-    let upstream_model = config.upstream_model_id(model);
-    let mut detect = DetectConfig::new(&config.base_url, &config.api_key, &upstream_model);
+fn detect_config(config: &Config, upstream_model: &str, api: Api) -> DetectConfig {
+    let mut detect = DetectConfig::new(&config.base_url, &config.api_key, upstream_model);
     detect.api = api;
     detect.parallel = config.lmfp_parallel;
     detect.count = 3;

@@ -245,7 +245,7 @@ curl -fsS "$BASE/v1/models.json" | jq '.models | to_entries[] | select(.value.st
 | `VERIFIER_UPSTREAM_TRANSPORT` | `auto` | 优先使用 `responses` 或 `chat_completions`；`auto` 先使用 responses |
 | `VERIFIER_HISTORY_RETENTION_MONTHS` | `24` | 保留最近多少个月的历史；`0` 保留全部月份 |
 | `PROVIDER_DEFAULT` | `true` | 是否将根 `v1/` 文档写为默认提供商；工作流为默认提供商设置 |
-| `MODEL_ID_PREFIX` | 空 | 可选的上游模型 id 前缀：发布时去掉，请求上游时加回；工作流按提供商设置 |
+| `MODEL_ID_PREFIX` | 空 | 可选的上游模型 id 前缀列表（逗号分隔）：发布时去掉，请求上游时按模型恢复；工作流按提供商设置 |
 | `LMFPD_DATA_DIR` | 未设置 | 用于离线开发的本地 LMFPD 参考数据目录 |
 | `MATH_TASKS_PATH` | `tasks/reference_math.json` | 参考题文件 |
 | `HEAVY_COHORT_PATH` | `config/heavy_cohort.txt` | heavy 模型列表，每行一个 id 或 `prefix*` |

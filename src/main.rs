@@ -29,8 +29,8 @@ use upstream_verifier::checks::{
     run_reference_math, run_simple_math,
 };
 use upstream_verifier::config::{
-    Config, history_retention_months, is_valid_provider_id, normalize_model_prefix, provider_id,
-    strip_model_prefix,
+    Config, history_retention_months, is_valid_provider_id, normalize_model_prefixes, provider_id,
+    strip_model_prefixes,
 };
 use upstream_verifier::http::ApiClient;
 use upstream_verifier::model::{
@@ -146,7 +146,7 @@ fn run_validate() -> Result<()> {
         cfg.heavy_tasks().len(),
         cfg.heavy_cohort.len(),
         cfg.site_url.is_some(),
-        cfg.model_prefix,
+        cfg.model_prefixes.join(","),
         match cfg.transport {
             Transport::Responses => "responses",
             Transport::ChatCompletions => "chat_completions",
@@ -173,7 +173,7 @@ fn run_fast(out_dir: &PathBuf, site_url_override: Option<String>) -> Result<()> 
         cfg.api_key.clone(),
         cfg.request_timeout,
         cfg.transport,
-        cfg.model_prefix.clone(),
+        cfg.model_prefixes.clone(),
     );
     let started_at = now_rfc3339();
     let start = Instant::now();
@@ -320,7 +320,7 @@ fn run_deep(
         cfg.api_key.clone(),
         cfg.request_timeout,
         cfg.transport,
-        cfg.model_prefix.clone(),
+        cfg.model_prefixes.clone(),
     );
     let started_at = now_rfc3339();
     let start = Instant::now();
@@ -399,7 +399,10 @@ fn run_deep(
             continue;
         }
         let lmfpd_result = match &detector {
-            Ok(detector) => run_lmfpd(detector, &cfg, model),
+            Ok(detector) => {
+                let upstream_model = client.upstream_model_id(model);
+                run_lmfpd(detector, &cfg, model, &upstream_model)
+            }
             Err(kind) => LmfpdResult {
                 model: model.clone(),
                 at: now_rfc3339(),
@@ -488,7 +491,7 @@ fn run_math(
         cfg.api_key.clone(),
         cfg.request_timeout,
         cfg.transport,
-        cfg.model_prefix.clone(),
+        cfg.model_prefixes.clone(),
     );
     let started_at = now_rfc3339();
     let start = Instant::now();
@@ -644,18 +647,26 @@ fn run_math(
 }
 
 fn run_merge(partial_dir: &Path, out_dir: &Path, site_url_override: Option<String>) -> Result<()> {
-    let model_prefix = env::var("MODEL_ID_PREFIX")
-        .ok()
-        .map(|prefix| normalize_model_prefix(&prefix))
-        .unwrap_or_default();
-    run_merge_with_prefix(partial_dir, out_dir, site_url_override, &model_prefix)
+    let model_prefixes = normalize_model_prefixes(&env::var("MODEL_ID_PREFIX").unwrap_or_default());
+    run_merge_with_prefixes(partial_dir, out_dir, site_url_override, &model_prefixes)
 }
 
+#[cfg(test)]
 fn run_merge_with_prefix(
     partial_dir: &Path,
     out_dir: &Path,
     site_url_override: Option<String>,
     model_prefix: &str,
+) -> Result<()> {
+    let model_prefixes = normalize_model_prefixes(model_prefix);
+    run_merge_with_prefixes(partial_dir, out_dir, site_url_override, &model_prefixes)
+}
+
+fn run_merge_with_prefixes(
+    partial_dir: &Path,
+    out_dir: &Path,
+    site_url_override: Option<String>,
+    model_prefixes: &[String],
 ) -> Result<()> {
     let site_url = site_url_override
         .or_else(|| env::var("PUBLIC_SITE_URL").ok())
@@ -672,11 +683,11 @@ fn run_merge_with_prefix(
     if !is_valid_provider_id(&provider_key) {
         anyhow::bail!("invalid provider_id in partial.json: {provider_key:?}");
     }
-    normalize_partial(&mut partial, model_prefix);
+    normalize_partial_with_prefixes(&mut partial, model_prefixes);
     let provider_default = partial.provider_default;
     let mut snapshot =
         load_site_for_provider(site_url.as_deref(), Some(&provider_key), provider_default)?;
-    normalize_site_snapshot(&mut snapshot, model_prefix);
+    normalize_site_snapshot_with_prefixes(&mut snapshot, model_prefixes);
     let mut providers = load_providers(site_url.as_deref())?;
     let local_providers = load_providers_from_dir(out_dir)?;
     let mut result = merge_partial(snapshot, &partial);
@@ -733,14 +744,20 @@ fn run_merge_with_prefix(
     Ok(())
 }
 
+#[cfg(test)]
 fn normalize_site_snapshot(snapshot: &mut SiteSnapshot, prefix: &str) {
-    if prefix.is_empty() {
+    let prefixes = normalize_model_prefixes(prefix);
+    normalize_site_snapshot_with_prefixes(snapshot, &prefixes);
+}
+
+fn normalize_site_snapshot_with_prefixes(snapshot: &mut SiteSnapshot, prefixes: &[String]) {
+    if prefixes.is_empty() {
         return;
     }
     if let Some(models) = snapshot.models.as_mut() {
         let mut normalized = BTreeMap::new();
         for (key, state) in std::mem::take(&mut models.models) {
-            let public = strip_model_prefix(prefix, &key).to_string();
+            let public = strip_model_prefixes(prefixes, &key).to_string();
             if public == key || !normalized.contains_key(&public) {
                 normalized.insert(public, state);
             }
@@ -749,47 +766,47 @@ fn normalize_site_snapshot(snapshot: &mut SiteSnapshot, prefix: &str) {
     }
     if let Some(deep) = snapshot.deep.as_mut() {
         for item in &mut deep.lmfpd {
-            item.model = strip_model_prefix(prefix, &item.model).to_string();
+            item.model = strip_model_prefixes(prefixes, &item.model).to_string();
         }
         for item in &mut deep.images {
-            item.model = strip_model_prefix(prefix, &item.model).to_string();
+            item.model = strip_model_prefixes(prefixes, &item.model).to_string();
         }
         for item in &mut deep.math {
-            item.model = strip_model_prefix(prefix, &item.model).to_string();
+            item.model = strip_model_prefixes(prefixes, &item.model).to_string();
         }
     }
     for events in snapshot.history.values_mut() {
         for event in events {
             if let Some(model) = event.model.as_mut() {
-                *model = strip_model_prefix(prefix, model).to_string();
+                *model = strip_model_prefixes(prefixes, model).to_string();
             }
         }
     }
 }
 
-fn normalize_partial(partial: &mut Partial, prefix: &str) {
-    if prefix.is_empty() {
+fn normalize_partial_with_prefixes(partial: &mut Partial, prefixes: &[String]) {
+    if prefixes.is_empty() {
         return;
     }
     if let Some(inventory) = partial.inventory.as_mut() {
         for model in inventory {
-            *model = strip_model_prefix(prefix, model).to_string();
+            *model = strip_model_prefixes(prefixes, model).to_string();
         }
     }
     for model in &mut partial.new_models {
-        *model = strip_model_prefix(prefix, model).to_string();
+        *model = strip_model_prefixes(prefixes, model).to_string();
     }
     for probe in &mut partial.probes {
-        probe.model = strip_model_prefix(prefix, &probe.model).to_string();
+        probe.model = strip_model_prefixes(prefixes, &probe.model).to_string();
     }
     for item in &mut partial.lmfpd {
-        item.model = strip_model_prefix(prefix, &item.model).to_string();
+        item.model = strip_model_prefixes(prefixes, &item.model).to_string();
     }
     for item in &mut partial.images {
-        item.model = strip_model_prefix(prefix, &item.model).to_string();
+        item.model = strip_model_prefixes(prefixes, &item.model).to_string();
     }
     for item in &mut partial.math {
-        item.model = strip_model_prefix(prefix, &item.model).to_string();
+        item.model = strip_model_prefixes(prefixes, &item.model).to_string();
     }
 }
 

@@ -47,7 +47,7 @@ pub struct Config {
     pub api_key: String,
     pub site_url: Option<String>,
     pub provider_default: bool,
-    pub model_prefix: String,
+    pub model_prefixes: Vec<String>,
     pub math_shard_size: usize,
     pub heavy_cohort: Vec<String>,
     pub tasks: Vec<MathTask>,
@@ -75,7 +75,8 @@ impl Config {
             .map(|s| s.trim_end_matches('/').to_string())
             .filter(|s| !s.is_empty());
         let provider_default = env_bool("PROVIDER_DEFAULT", true)?;
-        let model_prefix = normalize_model_prefix(&env::var("MODEL_ID_PREFIX").unwrap_or_default());
+        let model_prefixes =
+            normalize_model_prefixes(&env::var("MODEL_ID_PREFIX").unwrap_or_default());
         let tasks_path =
             env::var("MATH_TASKS_PATH").unwrap_or_else(|_| "tasks/reference_math.json".to_string());
         let tasks = load_tasks(Path::new(&tasks_path))?;
@@ -107,7 +108,7 @@ impl Config {
             api_key,
             site_url,
             provider_default,
-            model_prefix,
+            model_prefixes,
             math_shard_size,
             heavy_cohort,
             tasks,
@@ -142,11 +143,11 @@ impl Config {
     }
 
     pub fn public_model_id(&self, model: &str) -> String {
-        strip_model_prefix(&self.model_prefix, model).to_string()
+        strip_model_prefixes(&self.model_prefixes, model).to_string()
     }
 
     pub fn upstream_model_id(&self, model: &str) -> String {
-        add_model_prefix(&self.model_prefix, model)
+        add_model_prefixes(&self.model_prefixes, model)
     }
 }
 
@@ -180,6 +181,18 @@ pub fn normalize_model_prefix(prefix: &str) -> String {
     }
 }
 
+/// Normalize a comma-separated list of upstream model-id prefixes.
+pub fn normalize_model_prefixes(raw: &str) -> Vec<String> {
+    let mut prefixes: Vec<String> = raw
+        .split(',')
+        .map(normalize_model_prefix)
+        .filter(|prefix| !prefix.is_empty())
+        .collect();
+    prefixes.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    prefixes.dedup();
+    prefixes
+}
+
 pub fn strip_model_prefix<'a>(prefix: &str, model: &'a str) -> &'a str {
     if prefix.is_empty() {
         model
@@ -188,11 +201,31 @@ pub fn strip_model_prefix<'a>(prefix: &str, model: &'a str) -> &'a str {
     }
 }
 
+pub fn strip_model_prefixes<'a>(prefixes: &[String], model: &'a str) -> &'a str {
+    let mut best: Option<(&str, usize)> = None;
+    for prefix in prefixes {
+        if let Some(stripped) = model.strip_prefix(prefix)
+            && best.is_none_or(|(_, length)| prefix.len() > length)
+        {
+            best = Some((stripped, prefix.len()));
+        }
+    }
+    best.map_or(model, |(stripped, _)| stripped)
+}
+
 pub fn add_model_prefix(prefix: &str, model: &str) -> String {
     if prefix.is_empty() || model.starts_with(prefix) {
         model.to_string()
     } else {
         format!("{prefix}{model}")
+    }
+}
+
+pub fn add_model_prefixes(prefixes: &[String], model: &str) -> String {
+    if prefixes.is_empty() || prefixes.iter().any(|prefix| model.starts_with(prefix)) {
+        model.to_string()
+    } else {
+        format!("{}{}", prefixes[0], model)
     }
 }
 
@@ -318,6 +351,16 @@ mod tests {
         assert_eq!(strip_model_prefix("vendor/", "foo"), "foo");
         assert_eq!(add_model_prefix("vendor/", "foo"), "vendor/foo");
         assert_eq!(add_model_prefix("vendor/", "vendor/foo"), "vendor/foo");
+        assert_eq!(
+            normalize_model_prefixes("TrueFree/, TrueVip/"),
+            vec!["TrueFree/".to_string(), "TrueVip/".to_string()]
+        );
+        let prefixes = normalize_model_prefixes("TrueFree/,TrueVip/");
+        assert_eq!(strip_model_prefixes(&prefixes, "TrueFree/foo"), "foo");
+        assert_eq!(strip_model_prefixes(&prefixes, "TrueVip/bar"), "bar");
+        assert_eq!(strip_model_prefixes(&prefixes, "baz"), "baz");
+        assert_eq!(add_model_prefixes(&prefixes, "foo"), "TrueFree/foo");
+        assert_eq!(add_model_prefixes(&prefixes, "TrueVip/bar"), "TrueVip/bar");
     }
 
     #[test]

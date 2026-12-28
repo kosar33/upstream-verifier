@@ -15,11 +15,13 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 // =====================================================================================================================
 
+use std::collections::HashMap;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::config::{add_model_prefix, strip_model_prefix};
+use crate::config::{add_model_prefixes, strip_model_prefixes};
 use crate::scenario::{ErrorKind, Transport, classify_http};
 
 #[derive(Clone, Debug)]
@@ -49,7 +51,8 @@ pub struct ApiClient {
     api_key: String,
     agent: ureq::Agent,
     preferred_transport: Transport,
-    model_prefix: String,
+    model_prefixes: Vec<String>,
+    upstream_models: Mutex<HashMap<String, String>>,
 }
 
 impl ApiClient {
@@ -58,7 +61,7 @@ impl ApiClient {
         api_key: String,
         timeout: Duration,
         preferred_transport: Transport,
-        model_prefix: String,
+        model_prefixes: Vec<String>,
     ) -> Self {
         let agent = ureq::AgentBuilder::new()
             .timeout_connect(Duration::from_secs(20))
@@ -69,7 +72,8 @@ impl ApiClient {
             api_key,
             agent,
             preferred_transport,
-            model_prefix,
+            model_prefixes,
+            upstream_models: Mutex::new(HashMap::new()),
         }
     }
 
@@ -102,10 +106,28 @@ impl ApiClient {
                         });
                     }
                 };
-                let models: Vec<String> = parse_model_list(&value)
-                    .into_iter()
-                    .map(|model| strip_model_prefix(&self.model_prefix, &model).to_string())
-                    .collect();
+                let mut upstream_models = self
+                    .upstream_models
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                upstream_models.clear();
+                let mut models = Vec::new();
+                for raw in parse_model_list(&value) {
+                    let public = strip_model_prefixes(&self.model_prefixes, &raw).to_string();
+                    let public = if upstream_models
+                        .get(&public)
+                        .is_some_and(|existing| existing != &raw)
+                    {
+                        raw.clone()
+                    } else {
+                        public
+                    };
+                    upstream_models.insert(public.clone(), raw);
+                    if !models.contains(&public) {
+                        models.push(public);
+                    }
+                }
+                models.sort();
                 if models.is_empty() {
                     return Err(CallError {
                         http: Some(status),
@@ -130,6 +152,15 @@ impl ApiClient {
         max_tokens: u32,
     ) -> Result<ProbeResponse, CallError> {
         self.probe(model, prompt, None, max_tokens)
+    }
+
+    pub fn upstream_model_id(&self, model: &str) -> String {
+        if let Ok(upstream_models) = self.upstream_models.lock()
+            && let Some(upstream) = upstream_models.get(model)
+        {
+            return upstream.clone();
+        }
+        add_model_prefixes(&self.model_prefixes, model)
     }
 
     pub fn probe_image(
@@ -201,7 +232,7 @@ impl ApiClient {
         max_tokens: u32,
     ) -> Result<ProbeResponse, CallError> {
         let start = Instant::now();
-        let upstream_model = add_model_prefix(&self.model_prefix, model);
+        let upstream_model = self.upstream_model_id(model);
         let (path, payload) = match transport {
             Transport::Responses => (
                 "/responses",
@@ -480,7 +511,7 @@ mod tests {
             "test-key".to_string(),
             Duration::from_secs(5),
             Transport::Responses,
-            "vendor/".to_string(),
+            vec!["vendor/".to_string()],
         );
         let list = client.get_models().unwrap();
         assert_eq!(list.models, vec!["foo".to_string()]);
@@ -491,6 +522,53 @@ mod tests {
         let requests = captured.lock().unwrap();
         assert!(requests.iter().any(|request| {
             request.starts_with("POST /responses") && request.contains(r#""model":"vendor/foo""#)
+        }));
+    }
+
+    #[test]
+    fn multiple_model_prefixes_are_stripped_and_restored_per_model() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let captured_by_server = Arc::clone(&captured);
+        let server = thread::spawn(move || {
+            for _ in 0..3 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let request = read_request(&mut stream);
+                captured_by_server.lock().unwrap().push(request.clone());
+                let body = if request.starts_with("GET /models") {
+                    r#"{"data":[{"id":"TrueFree/foo"},{"id":"TrueVip/bar"}]}"#
+                } else {
+                    r#"{"output_text":"42"}"#
+                };
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                stream.write_all(response.as_bytes()).unwrap();
+            }
+        });
+
+        let client = ApiClient::new(
+            format!("http://{address}"),
+            "test-key".to_string(),
+            Duration::from_secs(5),
+            Transport::Responses,
+            vec!["TrueFree/".to_string(), "TrueVip/".to_string()],
+        );
+        let list = client.get_models().unwrap();
+        assert_eq!(list.models, vec!["bar".to_string(), "foo".to_string()]);
+        client.probe_text("foo", "hi", 16).unwrap();
+        client.probe_text("bar", "hi", 16).unwrap();
+        server.join().unwrap();
+
+        let requests = captured.lock().unwrap();
+        assert!(requests.iter().any(|request| {
+            request.starts_with("POST /responses") && request.contains(r#""model":"TrueFree/foo""#)
+        }));
+        assert!(requests.iter().any(|request| {
+            request.starts_with("POST /responses") && request.contains(r#""model":"TrueVip/bar""#)
         }));
     }
 
@@ -520,7 +598,7 @@ mod tests {
             "test-key".to_string(),
             Duration::from_secs(5),
             Transport::Responses,
-            String::new(),
+            Vec::new(),
         );
         let error = client.probe_text("foo", "hi", 16).unwrap_err();
         assert_eq!(error.kind, ErrorKind::Auth);
