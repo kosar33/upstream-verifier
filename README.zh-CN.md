@@ -242,6 +242,7 @@ curl -fsS "$BASE/v1/models.json" | jq '.models | to_entries[] | select(.value.st
 | `VERIFIER_REQUEST_TIMEOUT_SECS` | `180` | 单次上游请求超时 |
 | `VERIFIER_LMFPD_TIMEOUT_SECS` | `120` | 单次 LMFPD 请求超时 |
 | `VERIFIER_LMFPD_PARALLEL` | `1` | LMFPD 样本并行数（限制为 1..3） |
+| `VERIFIER_LMFPD_ATTEMPTS` | `3` | 每个模型的 LMFPD 轮次数；不完整轮次会重试到该上限（限制为 1..5） |
 | `VERIFIER_UPSTREAM_TRANSPORT` | `auto` | 优先使用 `responses` 或 `chat_completions`；`auto` 先使用 responses |
 | `VERIFIER_HISTORY_RETENTION_MONTHS` | `24` | 保留最近多少个月的历史；`0` 保留全部月份 |
 | `PROVIDER_DEFAULT` | `true` | 是否将根 `v1/` 文档写为默认提供商；工作流为默认提供商设置 |

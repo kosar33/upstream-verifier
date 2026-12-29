@@ -87,6 +87,7 @@ jobs:
           VERIFIER_REQUEST_TIMEOUT_SECS: "180"
           VERIFIER_LMFPD_TIMEOUT_SECS: "120"
           VERIFIER_LMFPD_PARALLEL: "1"
+          VERIFIER_LMFPD_ATTEMPTS: "3"
         run: ./bin/upstream-verifier deep --out-dir partial
       - name: Upload partial
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

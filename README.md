@@ -248,6 +248,7 @@ Optional environment variables:
 | `VERIFIER_REQUEST_TIMEOUT_SECS` | `180` | per-request upstream timeout |
 | `VERIFIER_LMFPD_TIMEOUT_SECS` | `120` | LMFPD per-request timeout |
 | `VERIFIER_LMFPD_PARALLEL` | `1` | LMFPD parallel samples (clamped to 1..3) |
+| `VERIFIER_LMFPD_ATTEMPTS` | `3` | LMFPD rounds per model; partial rounds are retried up to this limit (clamped to 1..5) |
 | `VERIFIER_UPSTREAM_TRANSPORT` | `auto` | prefer `responses` or `chat_completions`; `auto` uses responses first |
 | `VERIFIER_HISTORY_RETENTION_MONTHS` | `24` | keep this many recent history months; `0` keeps all months |
 | `PROVIDER_DEFAULT` | `true` | whether this run writes the root `v1/` documents as the default provider; the workflow sets it per provider |

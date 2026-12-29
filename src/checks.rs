@@ -19,7 +19,7 @@ use std::sync::LazyLock;
 use std::time::Instant;
 
 use chrono::{SecondsFormat, Utc};
-use lmfpd::{Api, Decision, DetectConfig, Detector, LoadOptions, SampleState};
+use lmfpd::{Api, Decision, DetectConfig, DetectResult, Detector, LoadOptions, SampleState};
 use rand::Rng;
 use regex::Regex;
 use sha2::{Digest, Sha256};
@@ -213,29 +213,44 @@ pub fn run_lmfpd(
         Transport::Responses => (Api::Responses, Api::ChatCompletions),
         Transport::ChatCompletions => (Api::ChatCompletions, Api::Responses),
     };
-    let mut result = match detector.detect(&detect_config(config, upstream_model, preferred)) {
-        Ok(result) => result,
-        Err(_) => {
-            return LmfpdResult {
-                model: model.to_string(),
-                at,
-                decision: None,
-                prediction: None,
-                probability: None,
-                samples: 0,
-                scored_samples: 0,
-                ms: start.elapsed().as_millis() as u64,
-                inconclusive: true,
-                error_kind: Some(ErrorKind::BadResponse),
-            };
+    let attempts = config.lmfp_attempts.max(1);
+    let mut best: Option<DetectResult> = None;
+    for _ in 0..attempts {
+        let mut result = match detector.detect(&detect_config(config, upstream_model, preferred)) {
+            Ok(result) => result,
+            Err(_) => {
+                return LmfpdResult {
+                    model: model.to_string(),
+                    at,
+                    decision: None,
+                    prediction: None,
+                    probability: None,
+                    samples: 0,
+                    scored_samples: 0,
+                    ms: start.elapsed().as_millis() as u64,
+                    inconclusive: true,
+                    error_kind: Some(ErrorKind::BadResponse),
+                };
+            }
+        };
+        if result.analysis.is_none()
+            && looks_like_not_found(&result)
+            && let Ok(retry) = detector.detect(&detect_config(config, upstream_model, fallback))
+        {
+            result = retry;
         }
-    };
-    if result.analysis.is_none()
-        && looks_like_not_found(&result)
-        && let Ok(retry) = detector.detect(&detect_config(config, upstream_model, fallback))
-    {
-        result = retry;
+        let partial = lmfpd_round_is_partial(&result);
+        if best
+            .as_ref()
+            .is_none_or(|previous| lmfpd_round_is_better(&result, previous))
+        {
+            best = Some(result);
+        }
+        if !partial {
+            break;
+        }
     }
+    let result = best.expect("at least one LMFPD attempt runs");
     let samples = result.samples.len();
     let valid_samples = result
         .samples
@@ -267,6 +282,22 @@ pub fn run_lmfpd(
         inconclusive,
         error_kind,
     }
+}
+
+fn lmfpd_round_is_partial(result: &DetectResult) -> bool {
+    result.analysis.as_ref().is_none_or(|analysis| {
+        matches!(analysis.decision, Decision::Partial) || analysis.used_outputs < 3
+    })
+}
+
+fn lmfpd_round_is_better(candidate: &DetectResult, previous: &DetectResult) -> bool {
+    let rank = |result: &DetectResult| {
+        let analysis = result.analysis.as_ref();
+        let scored = analysis.is_some_and(|analysis| matches!(analysis.decision, Decision::Scored));
+        let used = analysis.map_or(0, |analysis| analysis.used_outputs);
+        (scored, used)
+    };
+    rank(candidate) > rank(previous)
 }
 
 fn decision_str(decision: Decision) -> String {
@@ -464,5 +495,53 @@ mod tests {
             classify_lmfpd_failure(&result("connection reset by peer")),
             ErrorKind::Network
         );
+    }
+
+    fn lmfpd_analysis(decision: &str, used_outputs: usize) -> lmfpd::Analysis {
+        serde_json::from_value(serde_json::json!({
+            "decision": decision,
+            "prediction": "foo",
+            "prediction_name": "Foo",
+            "family_prediction": "fam",
+            "family_prediction_name": "Fam",
+            "results": [],
+            "ranking_score": null,
+            "probability": null,
+            "probability_status": "unavailable",
+            "probability_scope": null,
+            "calibration": null,
+            "used_outputs": used_outputs,
+            "diagnostics": [],
+            "sequence": null,
+            "method": "test",
+            "model_version": {"base_sha256": ""},
+            "evidence": {
+                "insufficient": true,
+                "label": "test",
+                "reason": "test",
+                "threshold": null,
+                "method": "test"
+            }
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn lmfpd_retry_prefers_scored_and_complete_rounds() {
+        let round = |decision: &str, used_outputs: usize| lmfpd::DetectResult {
+            challenges: Vec::new(),
+            samples: Vec::new(),
+            analysis: Some(lmfpd_analysis(decision, used_outputs)),
+            error: None,
+        };
+        let partial = round("partial", 2);
+        let better_partial = round("partial", 3);
+        let scored = round("scored", 3);
+        assert!(lmfpd_round_is_partial(&partial));
+        assert!(lmfpd_round_is_partial(&better_partial));
+        assert!(!lmfpd_round_is_partial(&scored));
+        assert!(lmfpd_round_is_better(&better_partial, &partial));
+        assert!(lmfpd_round_is_better(&scored, &better_partial));
+        assert!(!lmfpd_round_is_better(&partial, &scored));
     }
 }

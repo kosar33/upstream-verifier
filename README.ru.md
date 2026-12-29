@@ -311,6 +311,7 @@ curl -fsS "$BASE/v1/models.json" | jq '.models | to_entries[] | select(.value.st
 | `VERIFIER_REQUEST_TIMEOUT_SECS` | `180` | таймаут одного запроса к API |
 | `VERIFIER_LMFPD_TIMEOUT_SECS` | `120` | таймаут одного запроса LMFPD |
 | `VERIFIER_LMFPD_PARALLEL` | `1` | параллельность сэмплов LMFPD (ограничена 1..3) |
+| `VERIFIER_LMFPD_ATTEMPTS` | `3` | число раундов LMFPD на модель; частичные раунды повторяются до этого лимита (ограничено 1..5) |
 | `VERIFIER_UPSTREAM_TRANSPORT` | `auto` | предпочитать `responses` или `chat_completions`; `auto` сначала использует responses |
 | `VERIFIER_HISTORY_RETENTION_MONTHS` | `24` | хранить столько последних месяцев истории; `0` хранит все месяцы |
 | `PROVIDER_DEFAULT` | `true` | писать ли корневые документы `v1/` как провайдера по умолчанию; workflow задаёт это для провайдера по умолчанию |

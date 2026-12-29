@@ -34,6 +34,8 @@ JSON contract is versioned separately by `schema_version`.
   keep working.
 - Dashboard lists active models from `/models` first and historical `removed`
   models after them.
+- LMFPD retries partial rounds up to `VERIFIER_LMFPD_ATTEMPTS` (default 3)
+  instead of stopping at the first incomplete round.
 
 ## [0.1.0] - 2026-12-26
 

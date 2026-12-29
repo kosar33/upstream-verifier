@@ -55,6 +55,7 @@ pub struct Config {
     pub request_timeout: Duration,
     pub lmfp_timeout: Duration,
     pub lmfp_parallel: usize,
+    pub lmfp_attempts: usize,
     pub transport: Transport,
 }
 
@@ -92,6 +93,7 @@ impl Config {
         let request_timeout = Duration::from_secs(env_u64("VERIFIER_REQUEST_TIMEOUT_SECS", 180)?);
         let lmfp_timeout = Duration::from_secs(env_u64("VERIFIER_LMFPD_TIMEOUT_SECS", 120)?);
         let lmfp_parallel = env_usize("VERIFIER_LMFPD_PARALLEL", 1)?.clamp(1, 3);
+        let lmfp_attempts = env_usize("VERIFIER_LMFPD_ATTEMPTS", 3)?.clamp(1, 5);
         let transport = match env::var("VERIFIER_UPSTREAM_TRANSPORT")
             .unwrap_or_else(|_| "auto".to_string())
             .to_ascii_lowercase()
@@ -116,6 +118,7 @@ impl Config {
             request_timeout,
             lmfp_timeout,
             lmfp_parallel,
+            lmfp_attempts,
             transport,
         })
     }
